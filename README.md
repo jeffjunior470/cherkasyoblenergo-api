@@ -217,6 +217,46 @@ curl "http://localhost:8080/cherkasyoblenergo/api/blackout-schedule?option=lates
 ]
 ```
 
+### Update diagnostics and schedule reliability
+
+`GET /status` returns polling facts separately from the schedule JSON. If `API_KEY` is configured, send the same `X-API-Key` header as for schedule requests. `/health` remains the process/database health check.
+
+```json
+{
+  "last_attempt": "2026-10-28T12:00:00Z",
+  "last_success": "2026-10-28T12:00:00Z",
+  "last_change": "2026-10-28T11:30:00Z",
+  "result": "ok",
+  "issues": []
+}
+```
+
+`result` is `never_checked`, `checking`, `ok`, `partial_error`, or `error`. Timestamps are `null` until the corresponding event occurs. `last_success` means a complete successful polling cycle; `last_change` advances only when a schedule is created or changed. An unchanged publication is normal: there are no age thresholds or automatic "stale" labels.
+
+Unresolved `issues` contain `news_id`, `schedule_date`, `published_at`, `attempted_at`, and a stable `code`, such as `detail_fetch_failed`, `invalid_schedule_date`, `invalid_schedule`, or `incomplete_schedule`. A source-wide failure additionally sets `error_code`. Diagnostics survive restarts. HTML output (`format=html`) shows timestamps and warnings; schedule JSON fields and the existing Home Assistant requests stay unchanged.
+
+Dates without a year are resolved against the publication date in `Europe/Kyiv`; an explicit year takes priority. `today`, `tomorrow`, and `by_date` also use the Ukrainian calendar day. Legacy rows are included before the final sorting/limit is applied.
+
+A malformed or suspiciously incomplete update does not replace the last accepted schedule for that date. Missing queues are not treated as confirmed absence of outages. The parser checks intervals and conflicting duplicate queues, handles paragraphs and numeric/Roman subqueue table labels, and accepts explicit per-queue no-outage values. Global cancellation is accepted only for a recognized unambiguous phrase with a known schedule date, not merely the word "скасовано". A legitimate partial update may therefore be held for review. Without an earlier version, completeness of the first publication cannot be proven. No schedule for tomorrow is replaced with today's schedule.
+
+On first startup with an existing database, a consistent SQLite backup named `<database>.before-sync-<UTC timestamp>.db` is created before adding the diagnostics tables. Existing schedule dates are **not** rewritten automatically.
+
+### Preview and repair existing schedule dates
+
+Run these commands from the repository root. The source database must already exist. Preview mode opens it read-only and creates a new report; existing reports and backups are never overwritten.
+
+```cmd
+go run ./cmd/repair_dates -db "db/cherkasyoblenergo.db" -report "date-repair-review.json"
+```
+
+Review every `before` → `after` entry and the `skipped` list. Unrecognized or ambiguous titles are left unchanged. Then, during a maintenance window, apply that exact report with a new backup filename:
+
+```cmd
+go run ./cmd/repair_dates -db "db/cherkasyoblenergo.db" -report "date-repair-review.json" -apply -backup "db/before-date-repair-01.db"
+```
+
+The command rechecks the report against current data, creates a consistent SQLite backup using `VACUUM INTO` (including committed WAL data), and updates dates in one transaction. If the source changed, generate and review a new report. IDs, news IDs, queue text and record count are preserved. No rows are deleted. Retain the report and backup; a failed repair retains its backup for recovery.
+
 ### Rate Limiting
 
 - Default: 60 requests per minute per IP

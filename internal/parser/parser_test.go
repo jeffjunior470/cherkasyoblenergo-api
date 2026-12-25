@@ -17,7 +17,7 @@ func setupParserTestDB(t *testing.T) *gorm.DB {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&models.Schedule{}))
+	require.NoError(t, db.AutoMigrate(&models.Schedule{}, &models.SyncState{}, &models.SyncIssue{}))
 
 	return db
 }

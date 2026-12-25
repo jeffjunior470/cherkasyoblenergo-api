@@ -59,3 +59,7 @@ tr.nested-row td {
     font-size: 0.85rem;
     color: #486581;
 }
+
+.sync-status { margin: 1rem 0; padding: 1rem; background: #fff; border: 1px solid #d9e2ec; }
+.sync-status p { margin: .4rem 0; }
+.sync-warning { color: #8a3100; font-weight: 600; }

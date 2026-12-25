@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +17,7 @@ import (
 	"gorm.io/gorm"
 
 	"cherkasyoblenergo-api/internal/models"
+	"cherkasyoblenergo-api/internal/utils"
 )
 
 func setupTestDB() *gorm.DB {
@@ -26,7 +26,7 @@ func setupTestDB() *gorm.DB {
 		panic("failed to connect to test database")
 	}
 
-	err = db.AutoMigrate(&models.Schedule{})
+	err = db.AutoMigrate(&models.Schedule{}, &models.SyncState{}, &models.SyncIssue{})
 	if err != nil {
 		panic("failed to migrate test database")
 	}
@@ -233,7 +233,7 @@ func TestGetSchedule_QueueFilter_WithByDate(t *testing.T) {
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_date",
-		"date":   time.Now().Format("2006-01-02"),
+		"date":   time.Now().In(utils.KyivLocation).Format("2006-01-02"),
 		"queue":  "3_2",
 	})
 
@@ -339,14 +339,14 @@ func TestGetSchedule_ScheduleDateField_AllOptions(t *testing.T) {
 			name: "ByDate_NoQueue",
 			params: map[string]string{
 				"option": "by_date",
-				"date":   time.Now().Format("2006-01-02"),
+				"date":   time.Now().In(utils.KyivLocation).Format("2006-01-02"),
 			},
 		},
 		{
 			name: "ByDate_WithQueue",
 			params: map[string]string{
 				"option": "by_date",
-				"date":   time.Now().Format("2006-01-02"),
+				"date":   time.Now().In(utils.KyivLocation).Format("2006-01-02"),
 				"queue":  "3_2",
 			},
 		},
@@ -598,7 +598,7 @@ func TestGetSchedule_MultipleQueues_WithByDate(t *testing.T) {
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_date",
-		"date":   time.Now().Format("2006-01-02"),
+		"date":   time.Now().In(utils.KyivLocation).Format("2006-01-02"),
 		"queue":  "3_2, 5_1",
 	})
 
@@ -802,12 +802,7 @@ func TestGetSchedule_ByScheduleDate_Success(t *testing.T) {
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
-	now := time.Now()
-	year := now.Year()
-	if 11 > int(now.Month()) {
-		year--
-	}
-	expectedDate := fmt.Sprintf("%d-11-14", year)
+	expectedDate := utils.ExtractScheduleDateFromTitle("Графік на 14 листопада", time.Now().Add(-48*time.Hour))
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_schedule_date",
@@ -835,12 +830,7 @@ func TestGetSchedule_ByScheduleDate_WithLimit(t *testing.T) {
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
-	now := time.Now()
-	year := now.Year()
-	if 11 > int(now.Month()) {
-		year--
-	}
-	expectedDate := fmt.Sprintf("%d-11-14", year)
+	expectedDate := utils.ExtractScheduleDateFromTitle("Графік на 14 листопада", time.Now().Add(-48*time.Hour))
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_schedule_date",
@@ -864,12 +854,7 @@ func TestGetSchedule_ByScheduleDate_WithQueue(t *testing.T) {
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
-	now := time.Now()
-	year := now.Year()
-	if 11 > int(now.Month()) {
-		year--
-	}
-	expectedDate := fmt.Sprintf("%d-11-14", year)
+	expectedDate := utils.ExtractScheduleDateFromTitle("Графік на 14 листопада", time.Now().Add(-48*time.Hour))
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_schedule_date",
@@ -1044,7 +1029,7 @@ func TestGetSchedule_DateValues_CaseInsensitive(t *testing.T) {
 func TestGetSchedule_Formatted(t *testing.T) {
 	db := setupTestDB()
 	require.NoError(t, db.Model(&models.Schedule{}).Where("id = ?", 1).
-		Update("schedule_date", time.Now().Format("2006-01-02")).Error)
+		Update("schedule_date", time.Now().In(utils.KyivLocation).Format("2006-01-02")).Error)
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"cherkasyoblenergo-api/internal/config"
 	"cherkasyoblenergo-api/internal/models"
+	"cherkasyoblenergo-api/internal/monitor"
 	"cherkasyoblenergo-api/internal/utils"
 )
 
@@ -23,6 +25,7 @@ func GetAPIInfo() fiber.Handler {
 			"name":    "cherkasyoblenergo-api",
 			"version": strings.TrimPrefix(config.AppVersion, "v"),
 			"endpoints": fiber.Map{
+				"status": fiber.Map{"path": "/status", "method": "GET", "description": "Polling results, timestamps and unresolved update issues; no age-based expiration"},
 				"blackout-schedule": fiber.Map{
 					"path":        "/cherkasyoblenergo/api/blackout-schedule",
 					"method":      "GET",
@@ -53,6 +56,11 @@ func GetAPIInfo() fiber.Handler {
 							"required":    false,
 							"description": "Set to 1 for pretty-printed JSON with two-space indentation; otherwise JSON is compact",
 							"values":      []int{0, 1},
+						},
+						{
+							"name": "format", "type": "string", "required": false,
+							"description": "json (default), or html with update diagnostics",
+							"values":      []string{"json", "html"},
 						},
 						{
 							"name":        "queue",
@@ -175,15 +183,7 @@ func buildFilteredResponse(schedules []models.Schedule, queueNames []string) []m
 }
 
 func resolveDateValue(dateStr string) string {
-	now := time.Now()
-	switch strings.ToLower(dateStr) {
-	case "today":
-		return now.Format("2006-01-02")
-	case "tomorrow":
-		return now.AddDate(0, 0, 1).Format("2006-01-02")
-	default:
-		return dateStr
-	}
+	return utils.ResolveDateValue(strings.ToLower(dateStr), time.Now())
 }
 
 func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) error {
@@ -214,55 +214,55 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 		if filter.Date == "" {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Date must be specified in YYYY-MM-DD format"})
 		}
-		date, err := time.Parse("2006-01-02", filter.Date)
+		date, err := time.ParseInLocation("2006-01-02", filter.Date, utils.KyivLocation)
 		if err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid date format, expected YYYY-MM-DD"})
 		}
-		if err := query.Where("DATE(date) = ?", date.Format("2006-01-02")).Find(&schedules).Error; err != nil {
+		if err := query.Where("julianday(date) >= julianday(?) AND julianday(date) < julianday(?)", date.UTC().Format(time.RFC3339Nano), date.AddDate(0, 0, 1).UTC().Format(time.RFC3339Nano)).Find(&schedules).Error; err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve records by date"})
 		}
 	case "by_schedule_date":
 		if filter.Date == "" {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Date must be specified in YYYY-MM-DD format"})
 		}
-		if _, err := time.Parse("2006-01-02", filter.Date); err != nil {
+		if _, err := time.ParseInLocation("2006-01-02", filter.Date, utils.KyivLocation); err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid date format, expected YYYY-MM-DD"})
 		}
 		if filter.Limit < 0 {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid limit value, it must be greater than or equal to zero"})
 		}
 
-		scheduleQuery := db.Table("schedules").Where("schedule_date = ?", filter.Date).Order("date desc, news_id desc")
-		if filter.Limit > 0 {
-			scheduleQuery = scheduleQuery.Limit(filter.Limit)
-		}
-		if err := scheduleQuery.Find(&schedules).Error; err != nil {
+		// Include legacy rows before applying ordering and limit.
+		var candidates []models.Schedule
+		if err := query.Where("schedule_date = ? OR schedule_date = '' OR schedule_date IS NULL", filter.Date).Find(&candidates).Error; err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve records"})
 		}
-
-		neededMore := filter.Limit == 0 || len(schedules) < filter.Limit
-		if neededMore {
-			var legacySchedules []models.Schedule
-			legacyQuery := db.Table("schedules").Where("schedule_date = '' OR schedule_date IS NULL").Order("date desc, news_id desc")
-			if err := legacyQuery.Find(&legacySchedules).Error; err == nil {
-				for i := range legacySchedules {
-					legacySchedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(legacySchedules[i].Title)
-					if legacySchedules[i].ScheduleDate == filter.Date {
-						schedules = append(schedules, legacySchedules[i])
-						if filter.Limit > 0 && len(schedules) >= filter.Limit {
-							break
-						}
-					}
-				}
+		schedules = make([]models.Schedule, 0)
+		for _, candidate := range candidates {
+			if candidate.ScheduleDate == "" {
+				candidate.ScheduleDate = utils.ExtractScheduleDateFromTitle(candidate.Title, candidate.Date)
+			}
+			if candidate.ScheduleDate == filter.Date {
+				schedules = append(schedules, candidate)
 			}
 		}
+		sort.Slice(schedules, func(i, j int) bool {
+			if schedules[i].Date.Equal(schedules[j].Date) {
+				return schedules[i].NewsID > schedules[j].NewsID
+			}
+			return schedules[i].Date.After(schedules[j].Date)
+		})
+		if filter.Limit > 0 && len(schedules) > filter.Limit {
+			schedules = schedules[:filter.Limit]
+		}
+
 	default:
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid option parameter value"})
 	}
 
 	for i := range schedules {
 		if schedules[i].ScheduleDate == "" {
-			schedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(schedules[i].Title)
+			schedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(schedules[i].Title, schedules[i].Date)
 		}
 	}
 
@@ -276,7 +276,20 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 		if len(queues) == 0 {
 			queues = []string{"1_1", "1_2", "2_1", "2_2", "3_1", "3_2", "4_1", "4_2", "5_1", "5_2", "6_1", "6_2"}
 		}
-		page := buildScheduleHTML(schedules, queues)
+		status, err := monitor.Read(db)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to read update status"})
+		}
+		if filter.Option == "by_schedule_date" {
+			relevant := make([]models.SyncIssue, 0)
+			for _, issue := range status.Issues {
+				if issue.ScheduleDate == "" || issue.ScheduleDate == filter.Date {
+					relevant = append(relevant, issue)
+				}
+			}
+			status.Issues = relevant
+		}
+		page := buildScheduleHTML(schedules, queues, status)
 		c.Type("html")
 		return c.SendString(page)
 	}
@@ -299,17 +312,20 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 	return c.JSON(response)
 }
 
-func buildScheduleHTML(schedules []models.Schedule, queues []string) string {
+func buildScheduleHTML(schedules []models.Schedule, queues []string, status ...monitor.Status) string {
 	var b strings.Builder
-	b.WriteString(`<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><title>Графіки відключень</title><link rel="stylesheet" href="/static/schedule.css"></head><body>`)
+	b.WriteString(`<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Графіки відключень</title><link rel="stylesheet" href="/static/schedule.css"></head><body>`)
 	b.WriteString(`<h1>Графіки відключень електроенергії</h1>`)
+	if len(status) > 0 {
+		b.WriteString(buildSyncStatusHTML(status[0]))
+	}
 	b.WriteString(`<p><a href="https://www.cherkasyoblenergo.com/">Новини Черкасиобленерго</a></p>`)
 	b.WriteString(`<table border="1" cellpadding="4" cellspacing="0"><thead><tr><th>Дата</th><th>ID новини</th><th>Розклад на</th><th>Заголовок</th></tr></thead><tbody>`)
 
 	for i := range schedules {
 		sch := &schedules[i]
 		if sch.ScheduleDate == "" {
-			sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(sch.Title)
+			sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(sch.Title, sch.Date)
 		}
 		b.WriteString(`<tr><td>`)
 		b.WriteString(html.EscapeString(formatDateOrDateTime(sch.Date)))
@@ -335,10 +351,11 @@ func buildScheduleHTML(schedules []models.Schedule, queues []string) string {
 }
 
 func formatDateOrDateTime(t time.Time) string {
+	t = t.In(utils.KyivLocation)
 	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 {
 		return t.Format("02.01.2006")
 	}
-	return t.Format("02.01.2006 15:04")
+	return t.In(utils.KyivLocation).Format("02.01.2006 15:04")
 }
 
 func formatScheduleDate(value string) string {

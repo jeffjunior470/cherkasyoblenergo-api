@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -23,20 +22,72 @@ type token struct {
 	value string
 }
 
-func ExtractScheduleDateFromTitle(title string) string {
+// ExtractScheduleDateFromTitle resolves a calendar date relative to publication,
+// never to the date on which the news happens to be imported.
+func ExtractScheduleDateFromTitle(title string, publishedAt time.Time) string {
 	day, month, ok := extractDayAndMonth(title)
-	if !ok {
+	if !ok || publishedAt.IsZero() {
 		return ""
 	}
-
-	now := time.Now()
-	year := now.Year()
-
-	if month > int(now.Month()) {
-		year--
+	tokens := tokenizeText(title)
+	explicitYear := 0
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i].typ != tokenNumber || tokens[i+1].typ != tokenWord {
+			continue
+		}
+		d, err := strconv.Atoi(tokens[i].value)
+		m, found := parseUkrainianMonth(tokens[i+1].value)
+		if err != nil || !found || !isCyrillic(tokens[i+1].value) || d < 1 || d > 31 {
+			continue
+		}
+		if d != day || m != month {
+			return ""
+		} // Multiple different dates are ambiguous.
+		if i+2 < len(tokens) && tokens[i+2].typ == tokenNumber {
+			y, err := strconv.Atoi(tokens[i+2].value)
+			if len(tokens[i+2].value) != 4 {
+				if i+3 < len(tokens) && tokens[i+3].value == "року" {
+					return ""
+				}
+				continue
+			}
+			if err != nil || y < 1000 {
+				return ""
+			}
+			if explicitYear != 0 && explicitYear != y {
+				return ""
+			}
+			explicitYear = y
+		}
 	}
-
-	return fmt.Sprintf("%d-%02d-%02d", year, month, day)
+	local := publishedAt.In(KyivLocation)
+	reference := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	years := []int{reference.Year() - 1, reference.Year(), reference.Year() + 1}
+	if explicitYear != 0 {
+		years = []int{explicitYear}
+	}
+	var chosen time.Time
+	var distance time.Duration
+	tied := false
+	for _, year := range years {
+		candidate := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+		if candidate.Month() != time.Month(month) || candidate.Day() != day {
+			continue
+		}
+		delta := candidate.Sub(reference)
+		if delta < 0 {
+			delta = -delta
+		}
+		if chosen.IsZero() || delta < distance {
+			chosen, distance, tied = candidate, delta, false
+		} else if delta == distance {
+			tied = true
+		}
+	}
+	if chosen.IsZero() || tied {
+		return ""
+	}
+	return chosen.Format("2006-01-02")
 }
 
 func tokenizeText(text string) []token {

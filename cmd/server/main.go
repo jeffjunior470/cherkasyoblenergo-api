@@ -1,13 +1,6 @@
 package main
 
 import (
-	"cherkasyoblenergo-api/internal/config"
-	"cherkasyoblenergo-api/internal/database"
-	"cherkasyoblenergo-api/internal/handlers"
-	"cherkasyoblenergo-api/internal/logger"
-	"cherkasyoblenergo-api/internal/middleware"
-	"cherkasyoblenergo-api/internal/models"
-	"cherkasyoblenergo-api/internal/parser"
 	"context"
 	"fmt"
 	"log"
@@ -21,6 +14,15 @@ import (
 	"github.com/joho/godotenv"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
+
+	"cherkasyoblenergo-api/internal/config"
+	"cherkasyoblenergo-api/internal/database"
+	"cherkasyoblenergo-api/internal/handlers"
+	"cherkasyoblenergo-api/internal/logger"
+	"cherkasyoblenergo-api/internal/middleware"
+	"cherkasyoblenergo-api/internal/models"
+	"cherkasyoblenergo-api/internal/monitor"
+	"cherkasyoblenergo-api/internal/parser"
 )
 
 func runServer() error {
@@ -36,12 +38,20 @@ func runServer() error {
 		return fmt.Errorf("failed to initialize database, got error %w", err)
 	}
 
+	if path, err := database.BackupBeforeSyncMigration(db); err != nil {
+		return err
+	} else if path != "" {
+		log.Printf("Saved database backup before diagnostics migration: %s", path)
+	}
 	log.Println("Running database migrations...")
-	if err := db.Session(&gorm.Session{Logger: gormlogger.Default.LogMode(gormlogger.Silent)}).AutoMigrate(&models.Schedule{}, &models.IPRateLimit{}); err != nil {
+	if err := db.Session(&gorm.Session{Logger: gormlogger.Default.LogMode(gormlogger.Silent)}).AutoMigrate(&models.Schedule{}, &models.IPRateLimit{}, &models.SyncState{}, &models.SyncIssue{}); err != nil {
 		return fmt.Errorf("failed to run database migrations: %w", err)
 	}
 	log.Println("Database migrations completed successfully")
 
+	if err := monitor.MarkInterrupted(db); err != nil {
+		return fmt.Errorf("failed to recover sync status: %w", err)
+	}
 	cronScheduler := parser.StartCron(db, cfg.NewsURL)
 
 	rateLimiter := middleware.NewIPRateLimiter(db, cfg.RateLimitPerMinute)
@@ -71,6 +81,7 @@ func runServer() error {
 
 	app.Static("/static", "./static")
 	app.Get("/health", handlers.GetHealth(db))
+	app.Get("/status", handlers.GetStatus(db))
 	api := app.Group("/cherkasyoblenergo/api")
 	api.Get("/", handlers.GetAPIInfo())
 	api.Get("/blackout-schedule", handlers.GetSchedule(db))

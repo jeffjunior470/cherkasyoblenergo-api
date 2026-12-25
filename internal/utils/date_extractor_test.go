@@ -2,18 +2,14 @@ package utils
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
 
-func expectedScheduleDate(day, month int) string {
-	now := time.Now()
-	year := now.Year()
-	if month > int(now.Month()) {
-		year--
-	}
-	return fmt.Sprintf("%d-%02d-%02d", year, month, day)
-}
+var publicationFixture = time.Date(2026, time.July, 1, 12, 0, 0, 0, KyivLocation)
+
+func expectedScheduleDate(day, month int) string { return fmt.Sprintf("2026-%02d-%02d", month, day) }
 
 func TestExtractScheduleDateFromTitle_ValidTitles(t *testing.T) {
 	tests := []struct {
@@ -45,7 +41,13 @@ func TestExtractScheduleDateFromTitle_ValidTitles(t *testing.T) {
 
 	for _, tt := range tests {
 		expected := expectedScheduleDate(tt.day, tt.month)
-		got := ExtractScheduleDateFromTitle(tt.title)
+		if strings.Contains(tt.title, "2025") {
+			expected = fmt.Sprintf("2025-%02d-%02d", tt.month, tt.day)
+		}
+		if strings.Contains(tt.title, "2024") {
+			expected = fmt.Sprintf("2024-%02d-%02d", tt.month, tt.day)
+		}
+		got := ExtractScheduleDateFromTitle(tt.title, publicationFixture)
 		if got != expected {
 			t.Errorf("ExtractScheduleDateFromTitle(%q) = %q, want %q", tt.title, got, expected)
 		}
@@ -69,7 +71,7 @@ func TestExtractScheduleDateFromTitle_Typos(t *testing.T) {
 
 	for _, tt := range tests {
 		expected := expectedScheduleDate(tt.day, tt.month)
-		got := ExtractScheduleDateFromTitle(tt.title)
+		got := ExtractScheduleDateFromTitle(tt.title, publicationFixture)
 		if got != expected {
 			t.Errorf("%s: ExtractScheduleDateFromTitle(%q) = %q, want %q", tt.desc, tt.title, got, expected)
 		}
@@ -100,7 +102,7 @@ func TestExtractScheduleDateFromTitle_EdgeCases(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := ExtractScheduleDateFromTitle(tt.title)
+		got := ExtractScheduleDateFromTitle(tt.title, publicationFixture)
 		if tt.isEmpty {
 			if got != "" {
 				t.Errorf("%s: ExtractScheduleDateFromTitle(%q) = %q, want empty string", tt.desc, tt.title, got)

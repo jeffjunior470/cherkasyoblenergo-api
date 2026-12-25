@@ -1,8 +1,6 @@
 package parser
 
 import (
-	"cherkasyoblenergo-api/internal/models"
-	"cherkasyoblenergo-api/internal/utils"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,15 +17,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+
+	"cherkasyoblenergo-api/internal/models"
+	"cherkasyoblenergo-api/internal/monitor"
+	"cherkasyoblenergo-api/internal/utils"
 )
 
-var kievLocation *time.Location
+var kievLocation = utils.KyivLocation
 
 var allowedDomains = []string{
 	"cherkasyoblenergo.com",
@@ -43,15 +43,6 @@ var privateIPBlocks = []string{
 	"::1/128",
 	"fc00::/7",
 	"fe80::/10",
-}
-
-func init() {
-	var err error
-	kievLocation, err = time.LoadLocation("Europe/Kiev")
-	if err != nil {
-		log.Printf("Failed to load Europe/Kiev timezone, using UTC: %v", err)
-		kievLocation = time.UTC
-	}
 }
 
 func isPrivateIP(ip net.IP) bool {
@@ -206,6 +197,7 @@ const (
 	syncResultUnchanged     syncResult = "unchanged"
 	syncResultSkippedNoData syncResult = "skipped_no_schedule"
 	syncResultDatabaseError syncResult = "database_error"
+	syncResultRejected      syncResult = "rejected"
 )
 
 func StartCron(db *gorm.DB, newsURL string) *cron.Cron {
@@ -241,64 +233,97 @@ func FetchAndStoreNews(ctx context.Context, db *gorm.DB, newsURL string) {
 		return
 	}
 	defer atomic.StoreInt32(&isParsing, 0)
-
 	if err := ValidateNewsURL(newsURL); err != nil {
+		if beginErr := monitor.Begin(db, nowFunc()); beginErr != nil {
+			log.Printf("Cannot record sync attempt: %v", beginErr)
+			return
+		}
+		if statusErr := monitor.Finish(db, nowFunc(), "error", "invalid_source_url"); statusErr != nil {
+			log.Printf("Cannot record sync failure: %v", statusErr)
+		}
 		log.Printf("URL validation failed: %v", err)
 		return
 	}
-
-	log.Println("Starting news parsing")
-
-	filteredNews, err := fetchScheduleNews(ctx, createSecureHTTPClient(), newsURL)
-	if err != nil {
-		log.Printf("Failed to fetch news: %v", err)
-		return
+	if err := runNewsSync(ctx, db, createSecureHTTPClient(), newsURL); err != nil {
+		log.Printf("News sync failed: %v", err)
 	}
+}
 
-	sort.Slice(filteredNews, func(i, j int) bool {
-		if filteredNews[i].Date.Equal(filteredNews[j].Date) {
-			return filteredNews[i].ID < filteredNews[j].ID
+func runNewsSync(ctx context.Context, db *gorm.DB, client *http.Client, newsURL string) (runErr error) {
+	if err := monitor.Begin(db, nowFunc()); err != nil {
+		return err
+	}
+	finished := false
+	changed := false
+	defer func() {
+		if !finished && runErr != nil {
+			runErr = errors.Join(runErr, monitor.Finish(db, nowFunc(), "error", "sync_failed"))
 		}
-		return filteredNews[i].Date.Before(filteredNews[j].Date)
+	}()
+	var issues []models.SyncIssue
+	var loaded []int
+	report := func(post postSummary, code string) {
+		if code == "detail_loaded" {
+			loaded = append(loaded, post.ID)
+			return
+		}
+		published, _ := parsePublishedAt(post.PublishedAt)
+		issues = append(issues, models.SyncIssue{NewsID: post.ID, ScheduleDate: utils.ExtractScheduleDateFromTitle(post.Title, published), PublishedAt: published, AttemptedAt: nowFunc(), Code: code})
+	}
+	news, fetchErr := fetchScheduleNews(ctx, client, newsURL, report)
+	if fetchErr != nil {
+		if err := monitor.Finish(db, nowFunc(), "error", "source_fetch_failed"); err != nil {
+			return errors.Join(fetchErr, err)
+		}
+		finished = true
+		return fetchErr
+	}
+	for _, id := range loaded {
+		if err := db.Model(&models.SyncIssue{}).Where("news_id = ? AND code IN ?", id, []string{"detail_fetch_failed", "invalid_publication_date", "missing_post_slug"}).Update("active", false).Error; err != nil {
+			return err
+		}
+	}
+	for _, issue := range issues {
+		if err := monitor.RecordIssue(db, issue); err != nil {
+			return err
+		}
+	}
+	sort.Slice(news, func(i, j int) bool {
+		if news[i].Date.Equal(news[j].Date) {
+			return news[i].ID < news[j].ID
+		}
+		return news[i].Date.Before(news[j].Date)
 	})
-	log.Printf("Filtered to %d relevant news items", len(filteredNews))
-
-	createdCount := 0
-	updatedCount := 0
-	unchangedCount := 0
-	skippedCount := 0
-	errorCount := 0
-	for _, news := range filteredNews {
-		result, err := syncScheduleRecord(db, news)
+	var syncErr error
+	for _, item := range news {
+		if ctx.Err() != nil {
+			syncErr = ctx.Err()
+			break
+		}
+		result, err := syncScheduleRecord(db.WithContext(ctx), item)
 		if err != nil {
-			log.Printf("Failed to sync news ID %d: %v", news.ID, err)
-			errorCount++
+			syncErr = errors.Join(syncErr, err)
 			continue
 		}
-
-		switch result {
-		case syncResultCreated:
-			createdCount++
-			log.Printf("Created schedule data from news ID: %d", news.ID)
-		case syncResultUpdated:
-			updatedCount++
-			log.Printf("Updated schedule data from news ID: %d", news.ID)
-		case syncResultUnchanged:
-			unchangedCount++
-			log.Printf("Schedule data unchanged for news ID: %d", news.ID)
-		case syncResultSkippedNoData:
-			skippedCount++
-			log.Printf("Skipping news ID %d because no schedule data was parsed", news.ID)
-		}
+		changed = changed || result == syncResultCreated || result == syncResultUpdated
 	}
-	log.Printf(
-		"Sync summary: created=%d updated=%d unchanged=%d skipped=%d errors=%d",
-		createdCount,
-		updatedCount,
-		unchangedCount,
-		skippedCount,
-		errorCount,
-	)
+	status, err := monitor.Read(db)
+	if err != nil {
+		return err
+	}
+	result, code := "ok", ""
+	if len(status.Issues) > 0 {
+		result = "partial_error"
+	}
+	if syncErr != nil {
+		result, code = "error", "sync_failed"
+	}
+	if err := monitor.Finish(db, nowFunc(), result, code); err != nil {
+		return errors.Join(syncErr, err)
+	}
+	log.Printf("Sync completed: result=%s issues=%d changed=%t", result, len(status.Issues), changed)
+	finished = true
+	return syncErr
 }
 
 func buildScheduleFromNews(news scheduleNews) (models.Schedule, bool) {
@@ -310,7 +335,7 @@ func buildScheduleFromNews(news scheduleNews) (models.Schedule, bool) {
 	sch.NewsID = news.ID
 	sch.Title = news.Title
 	sch.Date = news.Date
-	sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(news.Title)
+	sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(news.Title, news.Date)
 	return sch, true
 }
 
@@ -334,51 +359,84 @@ func scheduleChanged(existing, incoming models.Schedule) bool {
 }
 
 func syncScheduleRecord(db *gorm.DB, news scheduleNews) (syncResult, error) {
-	incoming, ok := buildScheduleFromNews(news)
-	if !ok {
-		return syncResultSkippedNoData, nil
-	}
-
-	var existing models.Schedule
-	err := db.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).
-		Where("news_id = ?", news.ID).First(&existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		if err := db.Create(&incoming).Error; err != nil {
-			return syncResultDatabaseError, err
+	result := syncResultUnchanged
+	err := db.Transaction(func(tx *gorm.DB) error {
+		date := utils.ExtractScheduleDateFromTitle(news.Title, news.Date)
+		if date == "" {
+			date = utils.ExtractScheduleDateFromTitle(htmlText(news.HtmlBody), news.Date)
 		}
-		return syncResultCreated, nil
-	}
+		incoming, parseErr := parseValidatedSchedule(news.HtmlBody)
+		reject := func(code string) error {
+			result = syncResultRejected
+			if errors.Is(parseErr, errNoSchedule) {
+				result = syncResultSkippedNoData
+			}
+			return monitor.RecordIssue(tx, models.SyncIssue{NewsID: news.ID, ScheduleDate: date, PublishedAt: news.Date, AttemptedAt: nowFunc(), Code: code})
+		}
+		if parseErr != nil {
+			return reject("invalid_schedule")
+		}
+		if date == "" {
+			return reject("invalid_schedule_date")
+		}
+		incoming.NewsID, incoming.Title, incoming.Date, incoming.ScheduleDate = news.ID, news.Title, news.Date, date
+		var previous []models.Schedule
+		if err := tx.Where("news_id = ? OR schedule_date = ? OR schedule_date = '' OR schedule_date IS NULL", news.ID, date).Find(&previous).Error; err != nil {
+			return err
+		}
+		var baseline *models.Schedule
+		var existing *models.Schedule
+		for i := range previous {
+			record := &previous[i]
+			if record.NewsID == news.ID {
+				existing = record
+			}
+			recordDate := record.ScheduleDate
+			if recordDate == "" {
+				recordDate = utils.ExtractScheduleDateFromTitle(record.Title, record.Date)
+			}
+			eligible := record.NewsID == news.ID || record.Date.Before(news.Date) || (record.Date.Equal(news.Date) && record.NewsID < news.ID)
+			if recordDate == date && eligible && (baseline == nil || record.Date.After(baseline.Date) || (record.Date.Equal(baseline.Date) && record.NewsID > baseline.NewsID)) {
+				baseline = record
+			}
+		}
+		if existing != nil && !preservesCoverage(*existing, incoming) {
+			return reject("incomplete_schedule")
+		}
+		if baseline != nil && !preservesCoverage(*baseline, incoming) {
+			return reject("incomplete_schedule")
+		}
+		if existing == nil {
+			if err := tx.Create(&incoming).Error; err != nil {
+				return err
+			}
+			result = syncResultCreated
+		} else if scheduleChanged(*existing, incoming) {
+			incoming.ID = existing.ID
+			if err := tx.Save(&incoming).Error; err != nil {
+				return err
+			}
+			result = syncResultUpdated
+		}
+		if result == syncResultCreated || result == syncResultUpdated {
+			if err := monitor.RecordChange(tx, nowFunc()); err != nil {
+				return err
+			}
+		}
+		return monitor.Resolve(tx, news.ID, date, news.Date)
+	})
 	if err != nil {
 		return syncResultDatabaseError, err
 	}
+	return result, nil
+}
 
-	if !scheduleChanged(existing, incoming) {
-		return syncResultUnchanged, nil
+func htmlText(body string) string {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	if err != nil {
+		return ""
 	}
-
-	updates := map[string]interface{}{
-		"title":         incoming.Title,
-		"date":          incoming.Date,
-		"schedule_date": incoming.ScheduleDate,
-		"1_1":           incoming.Col1_1,
-		"1_2":           incoming.Col1_2,
-		"2_1":           incoming.Col2_1,
-		"2_2":           incoming.Col2_2,
-		"3_1":           incoming.Col3_1,
-		"3_2":           incoming.Col3_2,
-		"4_1":           incoming.Col4_1,
-		"4_2":           incoming.Col4_2,
-		"5_1":           incoming.Col5_1,
-		"5_2":           incoming.Col5_2,
-		"6_1":           incoming.Col6_1,
-		"6_2":           incoming.Col6_2,
-	}
-
-	if err := db.Model(&existing).Updates(updates).Error; err != nil {
-		return syncResultDatabaseError, err
-	}
-
-	return syncResultUpdated, nil
+	return doc.Text()
 }
 
 func fetchJSON(ctx context.Context, client *http.Client, rawURL string, out interface{}) error {
@@ -436,7 +494,12 @@ func buildPostDetailURL(listURL, slug string) (string, error) {
 	return detailURL.String(), nil
 }
 
-func fetchScheduleNews(ctx context.Context, client *http.Client, listURL string) ([]scheduleNews, error) {
+func fetchScheduleNews(ctx context.Context, client *http.Client, listURL string, reports ...func(postSummary, string)) ([]scheduleNews, error) {
+	report := func(post postSummary, code string) {
+		for _, fn := range reports {
+			fn(post, code)
+		}
+	}
 	var listResp postsListResponse
 	if err := fetchJSON(ctx, client, listURL, &listResp); err != nil {
 		return nil, fmt.Errorf("failed to fetch news list: %w", err)
@@ -449,12 +512,16 @@ func fetchScheduleNews(ctx context.Context, client *http.Client, listURL string)
 	var filteredNews []scheduleNews
 	for _, post := range listResp.Data.Content {
 		if post.Slug == "" {
+			if containsScheduleKeywords(post.Title) {
+				report(post, "missing_post_slug")
+			}
 			continue
 		}
 
 		parsedDate, err := parsePublishedAt(post.PublishedAt)
 		if err != nil {
-			log.Printf("Failed to parse publishedAt %q for news ID %d: %v", post.PublishedAt, post.ID, err)
+			report(post, "invalid_publication_date")
+			log.Printf("Invalid publication date for news ID %d", post.ID)
 			continue
 		}
 
@@ -470,14 +537,17 @@ func fetchScheduleNews(ctx context.Context, client *http.Client, listURL string)
 
 		var detailResp postDetailResponse
 		if err := fetchJSON(ctx, client, detailURL, &detailResp); err != nil {
+			report(post, "detail_fetch_failed")
 			log.Printf("Failed to fetch news ID %d details: %v", post.ID, err)
 			continue
 		}
 		if !detailResp.Success {
+			report(post, "detail_fetch_failed")
 			log.Printf("News ID %d details response is not successful", post.ID)
 			continue
 		}
 
+		report(post, "detail_loaded")
 		if !hasScheduleKeywords && !containsSchedulePatterns(detailResp.Data.Content) {
 			continue
 		}
@@ -547,54 +617,8 @@ func normalizeTimeRanges(value string) string {
 }
 
 func parseScheduleFromParagraphs(htmlBody string) (models.Schedule, bool) {
-	var data models.Schedule
-	found := false
-
-	re := regexp.MustCompile(`^(\d)\.(\d)\.?:?\s*(.+)`)
-
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlBody))
-	if err != nil {
-		log.Printf("Failed to parse HTML in parseScheduleFromParagraphs: %v", err)
-		return data, false
-	}
-
-	paragraphCount := 0
-	seen := make(map[string]struct{})
-
-	doc.Find("p, div").Each(func(i int, s *goquery.Selection) {
-		text := normalizeSpaces(s.Text())
-
-		if text == "" {
-			return
-		}
-
-		if _, exists := seen[text]; exists {
-			return
-		}
-		seen[text] = struct{}{}
-		paragraphCount++
-
-		matches := re.FindStringSubmatch(text)
-		if matches == nil {
-			return
-		}
-
-		mainQueue, err1 := strconv.Atoi(matches[1])
-		subQueue, err2 := strconv.Atoi(matches[2])
-		timeRanges := normalizeTimeRanges(matches[3])
-
-		if err1 != nil || err2 != nil || mainQueue < 1 || mainQueue > 6 || subQueue < 1 || subQueue > 2 {
-			log.Printf("Invalid queue values: mainQueue=%d, subQueue=%d", mainQueue, subQueue)
-			return
-		}
-
-		log.Printf("Found schedule: %d.%d = %s", mainQueue, subQueue, timeRanges)
-		setQueueValue(&data, mainQueue, subQueue, timeRanges)
-		found = true
-	})
-
-	log.Printf("parseScheduleFromParagraphs: checked %d paragraphs, found=%v", paragraphCount, found)
-	return data, found
+	data, err := parseValidatedSchedule(htmlBody)
+	return data, err == nil
 }
 
 func hasScheduleData(s models.Schedule) bool {
@@ -611,56 +635,10 @@ func hasScheduleData(s models.Schedule) bool {
 }
 
 func parseScheduleData(htmlBody string) models.Schedule {
-	var data models.Schedule
-
-	if parsedData, found := parseScheduleFromParagraphs(htmlBody); found {
-		return parsedData
+	data, err := parseValidatedSchedule(htmlBody)
+	if err != nil {
+		return models.Schedule{}
 	}
-
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlBody))
-	if err == nil {
-		foundTableData := false
-		doc.Find("table tr").Each(func(i int, tr *goquery.Selection) {
-			if tr.Find("th").Length() > 0 {
-				return
-			}
-			queueStr := strings.TrimSpace(tr.Find("td").First().Text())
-			timeStr := strings.TrimSpace(tr.Find("td").Last().Text())
-			parts := strings.Split(queueStr, ".")
-			if len(parts) != 2 {
-				return
-			}
-			mainQueue, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-			if err != nil {
-				return
-			}
-			var subQueue int
-			switch strings.TrimSpace(parts[1]) {
-			case "І", "l", "I":
-				subQueue = 1
-			case "ІІ", "ll", "II":
-				subQueue = 2
-			default:
-				return
-			}
-			setQueueValue(&data, mainQueue, subQueue, timeStr)
-			foundTableData = true
-		})
-
-		if foundTableData {
-			return data
-		}
-	}
-
-	if strings.Contains(strings.ToLower(htmlBody), "скасовано") {
-		for i := 1; i <= 6; i++ {
-			for j := 1; j <= 2; j++ {
-				setQueueValue(&data, i, j, "скасовано")
-			}
-		}
-		return data
-	}
-
 	return data
 }
 
