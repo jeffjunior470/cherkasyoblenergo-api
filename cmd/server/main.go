@@ -8,6 +8,7 @@ import (
 	"cherkasyoblenergo-api/internal/middleware"
 	"cherkasyoblenergo-api/internal/models"
 	"cherkasyoblenergo-api/internal/parser"
+	"cherkasyoblenergo-api/internal/utils"
 	"context"
 	"fmt"
 	"log"
@@ -22,6 +23,17 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
+
+func registerMiddleware(app *fiber.App, apiKey string, rateLimiter *middleware.IPRateLimiter) {
+	// Logger goes first so that rejected requests and recovered panics are logged too.
+	app.Use(middleware.Logger())
+	app.Use(fiberrecover.New())
+	app.Use(middleware.HTTPSEnforcement())
+	// Auth goes before the rate limiter, which writes to the database on every request:
+	// requests without a valid key must not reach it.
+	app.Use(middleware.APIKeyAuth(apiKey))
+	app.Use(rateLimiter.Middleware())
+}
 
 func runServer() error {
 	cfg, err := config.LoadConfig(".")
@@ -46,7 +58,11 @@ func runServer() error {
 
 	rateLimiter := middleware.NewIPRateLimiter(db, cfg.RateLimitPerMinute)
 
-	fiberConfig := fiber.Config{}
+	fiberConfig := fiber.Config{
+		// Without validation c.IP() returns the raw proxy header, which lets
+		// clients put arbitrary strings into the rate limiter key.
+		EnableIPValidation: true,
+	}
 	switch cfg.ProxyMode {
 	case "cloudflare":
 		fiberConfig.EnableTrustedProxyCheck = true
@@ -63,11 +79,7 @@ func runServer() error {
 	}
 
 	app := fiber.New(fiberConfig)
-	app.Use(fiberrecover.New())
-	app.Use(middleware.HTTPSEnforcement())
-	app.Use(middleware.APIKeyAuth(cfg.APIKey))
-	app.Use(rateLimiter.Middleware())
-	app.Use(middleware.Logger())
+	registerMiddleware(app, cfg.APIKey, rateLimiter)
 
 	app.Static("/static", "./static")
 	app.Get("/health", handlers.GetHealth(db))
@@ -117,6 +129,9 @@ func runServer() error {
 }
 
 func main() {
+	// Timestamps in logs follow Kyiv time too, whatever the host's zone is.
+	time.Local = utils.KyivLocation
+
 	if err := godotenv.Load(); err != nil {
 		log.Println("No .env file found")
 	}

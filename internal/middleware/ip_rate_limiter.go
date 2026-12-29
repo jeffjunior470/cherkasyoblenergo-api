@@ -61,6 +61,16 @@ func (rl *IPRateLimiter) Stop() {
 	close(rl.stopChan)
 }
 
+// countRequestSQL counts a request in one statement. A transaction that reads and
+// then writes fails at once with "database is locked" when another write lands in
+// between, and busy_timeout does not help. The driver ignores _txlock=immediate
+// when _time_format is set, so the lock mode cannot be changed in the DSN.
+const countRequestSQL = `INSERT INTO ip_rate_limits (ip, request_count, window_start) VALUES (?, 1, ?)
+ON CONFLICT(ip) DO UPDATE SET
+	request_count = CASE WHEN window_start = excluded.window_start THEN request_count + 1 ELSE 1 END,
+	window_start = excluded.window_start
+RETURNING request_count`
+
 func (rl *IPRateLimiter) Middleware() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		ip := c.IP()
@@ -76,38 +86,7 @@ func (rl *IPRateLimiter) Middleware() fiber.Handler {
 		maxRetries := 3
 		var err error
 		for attempt := 0; attempt < maxRetries; attempt++ {
-			err = rl.db.Transaction(func(tx *gorm.DB) error {
-				var entry models.IPRateLimit
-				result := tx.Where("ip = ?", ip).First(&entry)
-
-				if result.Error == gorm.ErrRecordNotFound {
-					entry = models.IPRateLimit{
-						IP:           ip,
-						RequestCount: 1,
-						WindowStart:  windowStart,
-					}
-					if err := tx.Create(&entry).Error; err != nil {
-						return err
-					}
-					currentCount = 1
-					return nil
-				}
-
-				if result.Error != nil {
-					return result.Error
-				}
-
-				if entry.WindowStart.Before(windowStart) {
-					entry.WindowStart = windowStart
-					entry.RequestCount = 1
-				} else {
-					entry.RequestCount++
-				}
-
-				currentCount = entry.RequestCount
-
-				return tx.Save(&entry).Error
-			})
+			err = rl.db.Raw(countRequestSQL, ip, windowStart).Scan(&currentCount).Error
 
 			if !isSQLiteBusy(err) {
 				break
