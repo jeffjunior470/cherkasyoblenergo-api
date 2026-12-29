@@ -120,6 +120,10 @@ Docker is optional. The supplied `docker-compose.app.yml` expects an existing
 external network named `think-root-network` and a writable database mount for
 UID/GID `1000:1000`; adapt these settings for a standalone deployment.
 
+The image does not contain your `.env`: pass settings at run time with `env_file`
+(as the compose file does), `--env-file` or `-e`. The database is stored in
+`/app/db`, so mount a volume there.
+
 ## API Documentation
 
 ### Base URL
