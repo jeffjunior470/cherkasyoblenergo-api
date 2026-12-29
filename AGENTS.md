@@ -227,7 +227,7 @@ docker-compose -f docker-compose.app.yml up --build
 ## Recent Changes
 
 - Health endpoint: `GET /health` returns JSON with service and database status. It bypasses `APIKeyAuth` so Docker healthchecks work even when `API_KEY` is set.
-- Docker Compose: `restart: unless-stopped`; container healthcheck calls `wget -qO- http://localhost:8080/health`.
-- HTML output: `blackout-schedule` supports `format=html`. HTML uses `static/schedule.css`, which is copied into the Docker image and should be edited before build when needed.
-- HTML schedule dates are shown as `DD.MM.YYYY` or `DD.MM.YYYY HH:MM` when a time is available.
+- Docker: the healthcheck is built into the image (`HEALTHCHECK` in `Dockerfile`) and calls `/health` on `127.0.0.1`, because the app listens on IPv4 only. Docker Compose only sets `restart: unless-stopped`.
+- HTML output: `blackout-schedule` supports `format=html`. The page template is `internal/handlers/schedule.gohtml`, embedded into the binary. The page also uses `static/schedule.css` and `static/schedule.js`, which are copied into the Docker image, should be edited before build when needed, and are served without an API key.
+- HTML schedule dates are written out in Ukrainian (weekday, day, month, year). Publication dates are shown as `DD.MM.YYYY` or `DD.MM.YYYY о HH:MM` when a time is available.
 - Removed the upstream public instance section from README files.
