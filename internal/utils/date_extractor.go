@@ -33,7 +33,7 @@ func ExtractScheduleDateFromTitle(title string, publishedAt time.Time) string {
 		return ""
 	}
 
-	return fmt.Sprintf("%d-%02d-%02d", closestYear(day, month, publishedAt), month, day)
+	return fmt.Sprintf("%d-%02d-%02d", closestYear(day, month, publishedAt.In(KyivLocation)), month, day)
 }
 
 func closestYear(day, month int, publishedAt time.Time) int {

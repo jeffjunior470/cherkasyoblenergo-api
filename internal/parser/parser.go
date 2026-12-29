@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/robfig/cron/v3"
@@ -27,7 +26,7 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-var kievLocation *time.Location
+var kievLocation = utils.KyivLocation
 
 var allowedDomains = []string{
 	"cherkasyoblenergo.com",
@@ -43,15 +42,6 @@ var privateIPBlocks = []string{
 	"::1/128",
 	"fc00::/7",
 	"fe80::/10",
-}
-
-func init() {
-	var err error
-	kievLocation, err = time.LoadLocation("Europe/Kiev")
-	if err != nil {
-		log.Printf("Failed to load Europe/Kiev timezone, using UTC: %v", err)
-		kievLocation = time.UTC
-	}
 }
 
 func isPrivateIP(ip net.IP) bool {
@@ -166,9 +156,9 @@ const postPublishedAtLayout = "2006-01-02T15:04:05"
 // get their body fetched and checked for schedule patterns.
 const bodyCheckWindow = 48 * time.Hour
 
-var schedulePatternRe = regexp.MustCompile(`\b[1-6]\.[1-2]\.?:?\s*\d{1,2}:\d{2}`)
-
 var nowFunc = time.Now
+
+const maxResponseBodySize = 10 << 20
 
 type postSummary struct {
 	ID          int    `json:"id"`
@@ -222,7 +212,7 @@ func StartCron(db *gorm.DB, newsURL string) *cron.Cron {
 	}
 	cronSchedule := "@every " + strconv.Itoa(interval) + "m"
 
-	c := cron.New()
+	c := cron.New(cron.WithLocation(kievLocation))
 	c.AddFunc(cronSchedule, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
@@ -304,7 +294,12 @@ func FetchAndStoreNews(ctx context.Context, db *gorm.DB, newsURL string) {
 func buildScheduleFromNews(news scheduleNews) (models.Schedule, bool) {
 	sch := parseScheduleData(news.HtmlBody)
 	if !hasScheduleData(sch) {
-		return models.Schedule{}, false
+		// A cancellation notice carries no time ranges, so it is only
+		// recognised when the post itself is about schedules.
+		if !containsScheduleKeywords(news.Title) || !announcesCancellation(news.HtmlBody) {
+			return models.Schedule{}, false
+		}
+		sch = cancelledSchedule()
 	}
 
 	sch.NewsID = news.ID
@@ -398,9 +393,12 @@ func fetchJSON(ctx context.Context, client *http.Client, rawURL string, out inte
 		return fmt.Errorf("unexpected status code %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize+1))
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %w", err)
+	}
+	if len(body) > maxResponseBodySize {
+		return fmt.Errorf("response body exceeds %d bytes", maxResponseBodySize)
 	}
 
 	if err := json.Unmarshal(body, out); err != nil {
@@ -458,8 +456,9 @@ func fetchScheduleNews(ctx context.Context, client *http.Client, listURL string)
 			continue
 		}
 
-		hasScheduleKeywords := containsScheduleKeywords(post.Title)
-		if !hasScheduleKeywords && nowFunc().Sub(parsedDate) > bodyCheckWindow {
+		hasScheduleTitle := containsScheduleKeywords(post.Title) &&
+			utils.ExtractScheduleDateFromTitle(post.Title, parsedDate) != ""
+		if !hasScheduleTitle && nowFunc().Sub(parsedDate) > bodyCheckWindow {
 			continue
 		}
 
@@ -478,7 +477,9 @@ func fetchScheduleNews(ctx context.Context, client *http.Client, listURL string)
 			continue
 		}
 
-		if !hasScheduleKeywords && !containsSchedulePatterns(detailResp.Data.Content) {
+		if !hasScheduleTitle &&
+			!hasScheduleData(parseScheduleData(detailResp.Data.Content)) &&
+			!(containsScheduleKeywords(post.Title) && announcesCancellation(detailResp.Data.Content)) {
 			continue
 		}
 
@@ -506,14 +507,6 @@ func parsePublishedAt(value string) (time.Time, error) {
 	return t.In(kievLocation), nil
 }
 
-func containsSchedulePatterns(htmlBody string) bool {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlBody))
-	if err != nil {
-		return schedulePatternRe.MatchString(htmlBody)
-	}
-	return schedulePatternRe.MatchString(normalizeSpaces(doc.Text()))
-}
-
 func containsScheduleKeywords(title string) bool {
 	titleLower := strings.ToLower(title)
 	if strings.Contains(titleLower, "гпв") {
@@ -530,6 +523,50 @@ func containsScheduleKeywords(title string) bool {
 	return false
 }
 
+var sentenceSplitRe = regexp.MustCompile(`[.!?;\n]+`)
+
+var notCancelledYetRe = regexp.MustCompile(`(?:буд\p{L}*|бути|не)\s+скасован`)
+
+var cancellationScheduleWords = []string{"графік", "відключ", "вимкн", "погодин", "гпв"}
+
+// announcesCancellation reports whether the body contains a sentence that both
+// mentions a schedule and says it was cancelled. A bare "скасовано" anywhere in
+// the post is not enough: unrelated news ("ремонтні роботи скасовано") must not
+// become an all-queue "скасовано" schedule. Neither must a future or negated
+// cancellation ("будуть скасовані після стабілізації"), nor one about emergency
+// outages: hourly schedules may stay in force when those are lifted.
+func announcesCancellation(htmlBody string) bool {
+	text := htmlBody
+	if doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlBody)); err == nil {
+		text = doc.Text()
+	}
+
+	for _, sentence := range sentenceSplitRe.Split(normalizeSpaces(text), -1) {
+		sentence = strings.ToLower(sentence)
+		if !strings.Contains(sentence, "скасован") ||
+			strings.Contains(sentence, "аварійн") ||
+			notCancelledYetRe.MatchString(sentence) {
+			continue
+		}
+		for _, word := range cancellationScheduleWords {
+			if strings.Contains(sentence, word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cancelledSchedule() models.Schedule {
+	var data models.Schedule
+	for i := 1; i <= 6; i++ {
+		for j := 1; j <= 2; j++ {
+			setQueueValue(&data, i, j, "скасовано")
+		}
+	}
+	return data
+}
+
 func normalizeSpaces(text string) string {
 	text = strings.ReplaceAll(text, "\u00a0", " ")
 	text = strings.ReplaceAll(text, "\u202f", " ")
@@ -543,7 +580,65 @@ func normalizeSpaces(text string) string {
 func normalizeTimeRanges(value string) string {
 	value = normalizeSpaces(value)
 	value = strings.TrimRight(value, ",.;")
+	value = extraZeroRe.ReplaceAllString(value, "$1")
 	return strings.TrimSpace(value)
+}
+
+// extraZeroRe matches a typo seen in real posts: "17:00 - 21:000".
+var extraZeroRe = regexp.MustCompile(`(\d{1,2}:00)0+\b`)
+
+var (
+	queueRowStartRe = regexp.MustCompile(`^\d\.\d(?:\D|$)`)
+	timeStartRe     = regexp.MustCompile(`^\d{1,2}:\d{2}`)
+)
+
+// splitQueueRows returns the queue rows of a post. A line that starts with a time
+// continues the previous row. Posts may hold a second table for the Uman networks
+// that reuses queue numbers X.2; its rows are skipped so that they do not replace
+// the regional ones.
+func splitQueueRows(text string) []string {
+	var rows []string
+	umanSection := false
+	for _, line := range strings.Split(text, "\n") {
+		line = normalizeSpaces(line)
+		lower := strings.ToLower(line)
+		switch {
+		case strings.Contains(lower, "по області"):
+			umanSection = false
+		case strings.Contains(lower, "уманські енергетичні мережі"):
+			// "крім ВСП «Уманські енергетичні мережі»" introduces the regional table.
+			umanSection = !strings.Contains(lower, "крім")
+		case umanSection:
+			continue
+		case queueRowStartRe.MatchString(line):
+			rows = append(rows, line)
+		case len(rows) > 0 && timeStartRe.MatchString(line):
+			rows[len(rows)-1] += " " + line
+		}
+	}
+	return rows
+}
+
+var timeRangeRe = regexp.MustCompile(`^\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}$`)
+
+// isValidQueueScheduleValue reports whether value is a real queue schedule
+// ("07:00 - 09:00, 21:00 - 22:00" or "скасовано"). Without this check any
+// paragraph that starts with "1.1" is treated as a schedule, so news articles
+// with statistics like "1.1 – 130,5 години" end up in the schedules table.
+func isValidQueueScheduleValue(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if strings.EqualFold(value, "скасовано") {
+		return true
+	}
+	for _, part := range strings.Split(value, ",") {
+		if !timeRangeRe.MatchString(strings.TrimSpace(part)) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseScheduleFromParagraphs(htmlBody string) (models.Schedule, bool) {
@@ -558,25 +653,15 @@ func parseScheduleFromParagraphs(htmlBody string) (models.Schedule, bool) {
 		return data, false
 	}
 
-	paragraphCount := 0
-	seen := make(map[string]struct{})
+	// Text() does not separate blocks, which would glue neighbouring rows together.
+	doc.Find("br").ReplaceWithHtml("\n")
+	doc.Find("p, div").BeforeHtml("\n").AfterHtml("\n")
 
-	doc.Find("p, div").Each(func(i int, s *goquery.Selection) {
-		text := normalizeSpaces(s.Text())
-
-		if text == "" {
-			return
-		}
-
-		if _, exists := seen[text]; exists {
-			return
-		}
-		seen[text] = struct{}{}
-		paragraphCount++
-
-		matches := re.FindStringSubmatch(text)
+	rows := splitQueueRows(doc.Text())
+	for _, row := range rows {
+		matches := re.FindStringSubmatch(row)
 		if matches == nil {
-			return
+			continue
 		}
 
 		mainQueue, err1 := strconv.Atoi(matches[1])
@@ -585,15 +670,20 @@ func parseScheduleFromParagraphs(htmlBody string) (models.Schedule, bool) {
 
 		if err1 != nil || err2 != nil || mainQueue < 1 || mainQueue > 6 || subQueue < 1 || subQueue > 2 {
 			log.Printf("Invalid queue values: mainQueue=%d, subQueue=%d", mainQueue, subQueue)
-			return
+			continue
+		}
+
+		if !isValidQueueScheduleValue(timeRanges) {
+			log.Printf("Skipping queue %d.%d: %q is not a time range", mainQueue, subQueue, timeRanges)
+			continue
 		}
 
 		log.Printf("Found schedule: %d.%d = %s", mainQueue, subQueue, timeRanges)
 		setQueueValue(&data, mainQueue, subQueue, timeRanges)
 		found = true
-	})
+	}
 
-	log.Printf("parseScheduleFromParagraphs: checked %d paragraphs, found=%v", paragraphCount, found)
+	log.Printf("parseScheduleFromParagraphs: checked %d queue rows, found=%v", len(rows), found)
 	return data, found
 }
 
@@ -625,7 +715,7 @@ func parseScheduleData(htmlBody string) models.Schedule {
 				return
 			}
 			queueStr := strings.TrimSpace(tr.Find("td").First().Text())
-			timeStr := strings.TrimSpace(tr.Find("td").Last().Text())
+			timeStr := normalizeTimeRanges(tr.Find("td").Last().Text())
 			parts := strings.Split(queueStr, ".")
 			if len(parts) != 2 {
 				return
@@ -643,6 +733,9 @@ func parseScheduleData(htmlBody string) models.Schedule {
 			default:
 				return
 			}
+			if !isValidQueueScheduleValue(timeStr) {
+				return
+			}
 			setQueueValue(&data, mainQueue, subQueue, timeStr)
 			foundTableData = true
 		})
@@ -650,15 +743,6 @@ func parseScheduleData(htmlBody string) models.Schedule {
 		if foundTableData {
 			return data
 		}
-	}
-
-	if strings.Contains(strings.ToLower(htmlBody), "скасовано") {
-		for i := 1; i <= 6; i++ {
-			for j := 1; j <= 2; j++ {
-				setQueueValue(&data, i, j, "скасовано")
-			}
-		}
-		return data
 	}
 
 	return data
