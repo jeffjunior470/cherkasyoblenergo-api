@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Heading}}</title>
+<link rel="stylesheet" href="{{.StylesheetURL}}">
+<script src="{{.ScriptURL}}" defer></script>
+</head>
+<body>
+<main class="page">
+<header class="top">
+<div><h1>{{.Heading}}</h1>{{with .Subtitle}}<p class="note">{{.}}</p>{{end}}</div>
+<nav class="dates" aria-label="Дата графіка">
+<div class="switch">
+<a href="{{.TodayURL}}"{{if .IsToday}} aria-current="page"{{end}}>Сьогодні</a>
+<a href="{{.TomorrowURL}}"{{if .IsTomorrow}} aria-current="page"{{end}}>Завтра</a>
+</div>
+<form class="pick" method="get">
+<input type="hidden" name="option" value="by_schedule_date">
+<input type="hidden" name="format" value="html">
+{{with .QueueParam}}<input type="hidden" name="queue" value="{{.}}">{{end}}
+<input type="date" name="date" value="{{.Day}}" aria-label="Інша дата" required>
+<button>Показати</button>
+</form>
+</nav>
+</header>
+{{if not .Groups}}
+<section class="panel"><div class="empty">
+{{if .Day}}<h2>На цю дату графіка немає</h2>
+<p class="note">Обленерго могло ще не опублікувати його або відключень не планували. Перевірте новини на сайті обленерго чи оберіть іншу дату.</p>
+{{else}}<h2>Графіків не знайдено</h2>
+<p class="note">Перевірте новини на сайті обленерго чи оберіть іншу дату.</p>{{end}}
+</div></section>
+{{else if .Day}}
+<section class="mine" id="mine" aria-label="Моя черга" hidden>
+<div aria-live="polite"><p class="state"></p><p class="state-next"></p><p class="state-day note"></p></div>
+<div><p class="mine-label">Моя черга</p>
+<div class="chips{{if lt (len .Queues) 12}} few{{end}}" style="--cols:{{.ChipCols}};--rows:{{.ChipRows}}">
+{{- range .Queues}}<button type="button" data-q="{{.Key}}" aria-pressed="false">{{.Label}}</button>{{end -}}
+</div></div>
+</section>
+{{range .Groups}}<section class="panel"><h2>{{.Latest.Title}}</h2>{{template "group" .}}</section>{{end}}
+{{else}}
+{{range $i, $g := .Groups}}<details class="panel"{{if eq $i 0}} open{{end}}>
+<summary><h2>{{.Heading}}</h2><span class="note">{{.Latest.Meta}}</span></summary>
+{{template "group" .}}
+</details>
+{{end}}
+{{end}}
+<footer class="foot note"><a href="https://www.cherkasyoblenergo.com/">Новини Черкасиобленерго</a></footer>
+</main>
+</body>
+</html>
+
+{{define "group"}}
+{{template "changes" .Latest}}
+{{template "chart" .Latest}}
+{{if .Previous}}<details class="versions"><summary>Попередні версії: {{len .Previous}}</summary>
+{{range .Previous}}<details class="version"><summary>{{.Published}}. {{.Title}}</summary>
+<p class="note">Новина № {{.NewsID}}</p>
+{{template "changes" .}}
+{{template "chart" .}}
+</details>
+{{end}}</details>{{end}}
+{{end}}
+
+{{define "changes"}}{{with .Changes}}<p class="note changes">Порівняно з попередньою версією
+{{- if .None}} нічого не змінилося.{{else if .All}} <strong>змінилися всі черги</strong>.
+{{- else if eq (len .Queues) 1}} змінилася черга <strong>{{index .Queues 0}}</strong>.
+{{- else}} змінилися черги <strong>{{join .Queues}}</strong>.{{end}}</p>{{end}}{{end}}
+
+{{define "chart"}}
+{{if .HasTimeline}}<div class="legend">
+<span><i></i>Відключення</span>
+<span class="mine-key" hidden><i class="l-mine"></i>Відключення моєї черги</span>
+<span><i class="l-on"></i>Світло є</span>
+{{if .From}}<span><i class="l-none"></i>До {{clock .From}}: години, яких немає в цьому оновленні</span>{{end}}
+</div>{{end}}
+<div class="chart{{if .From}} partial{{end}}" data-date="{{.ScheduleDate}}" data-from="{{.From}}">
+{{if .HasTimeline}}<div class="axis" aria-hidden="true"><span>Черга</span><div class="scale">
+{{- range axisHours}}<span style="--h:{{.}}"{{if notMajor .}} class="minor"{{end}}>{{printf "%02d" .}}</span>{{end -}}
+<i class="now-tag"></i></div><span class="sum-h">Без світла</span></div>{{end}}
+<ul class="rows">
+{{$from := .From}}{{range .Rows}}<li{{if .First}} class="first"{{end}} data-q="{{.Key}}"{{if .Raw}} data-raw="1"{{else}} data-slots="{{.SlotsJSON}}"{{end}}><span class="name">{{.Label}}</span>
+{{- if .Raw}}<span class="raw">{{.Raw}}</span>
+{{- else}}<span class="track" aria-hidden="true">
+{{- if $from}}<span class="gap" style="--s:0;--e:{{hours $from}}"></span>{{end}}
+{{- range .Slots}}<span class="bar" style="--s:{{hours .Start}};--e:{{hours .End}}" title="{{clock .Start}}–{{clock .End}}"><b{{if not .WholeHours}} class="long"{{end}}>{{.ShortLabel}}</b></span>{{end -}}
+</span><span class="sum">{{.Total}}</span>
+{{- if .Slots}}<span class="list">{{range $i, $s := .Slots}}{{if $i}}, {{end}}<span>{{clock .Start}}–{{clock .End}}</span>{{end}}</span>
+{{- else}}<span class="list none">Відключень не вказано</span>{{end}}
+{{- end}}</li>
+{{end}}</ul></div>
+{{end}}

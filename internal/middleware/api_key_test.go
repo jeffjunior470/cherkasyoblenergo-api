@@ -22,6 +22,7 @@ func TestAPIKeyAuth(t *testing.T) {
 	}{
 		{"health is public", "/health", "", fiber.StatusOK},
 		{"stylesheet is public", "/static/schedule.css", "", fiber.StatusOK},
+		{"versioned script is public", "/static/schedule.js?v=1", "", fiber.StatusOK},
 		{"API needs a key", "/cherkasyoblenergo/api/blackout-schedule", "", fiber.StatusUnauthorized},
 		{"other static paths need a key", "/static/other.css", "", fiber.StatusUnauthorized},
 		{"path out of static needs a key", "/static/../cherkasyoblenergo/api/", "", fiber.StatusUnauthorized},

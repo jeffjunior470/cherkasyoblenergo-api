@@ -143,7 +143,7 @@ GET /blackout-schedule
 |----------|--------------|------|
 | `option` | Так | `all`, `latest_n`, `by_date` або `by_schedule_date` |
 | `formatted` | Ні | `1` — JSON із відступами у два пробіли; `0` або відсутній параметр — компактний JSON |
-| `format` | Ні | `json` (за замовчуванням) — JSON-відповідь, або `html` — HTML-сторінка з графіками. HTML-вивід використовує `static/schedule.css`, який можна редагувати до збірки Docker-образу |
+| `format` | Ні | `json` (за замовчуванням) — JSON-відповідь, або `html` — HTML-сторінка з графіками. HTML-вивід використовує `static/schedule.css` і `static/schedule.js`, які можна редагувати до збірки Docker-образу |
 | `date` | Для `by_date`, `by_schedule_date` | `YYYY-MM-DD`, `today` або `tomorrow` |
 | `limit` | Для `latest_n` | Ціле число > 0 |
 | `queue` | Ні | Значення черг через кому (наприклад, `3_2` або `4_1,3_1`) |
