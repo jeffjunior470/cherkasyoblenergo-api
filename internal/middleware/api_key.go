@@ -8,7 +8,8 @@ import (
 
 func APIKeyAuth(apiKey string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		if c.Path() == "/health" {
+		// Browsers cannot attach X-API-Key when loading a page's stylesheet.
+		if c.Path() == "/health" || c.Path() == "/static/schedule.css" {
 			return c.Next()
 		}
 
