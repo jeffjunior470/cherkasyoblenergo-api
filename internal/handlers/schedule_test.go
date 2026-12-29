@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm"
 
 	"cherkasyoblenergo-api/internal/models"
+	"cherkasyoblenergo-api/internal/utils"
 )
 
 func setupTestDB() *gorm.DB {
@@ -36,7 +37,7 @@ func setupTestDB() *gorm.DB {
 			ID:     1,
 			NewsID: 101,
 			Title:  "Графік погодинних відключень на 14 листопада",
-			Date:   time.Now().Add(-48 * time.Hour),
+			Date:   utils.NowKyiv().Add(-48 * time.Hour),
 			Col1_1: "08:00-10:00",
 			Col1_2: "10:00-12:00",
 			Col2_1: "12:00-14:00",
@@ -54,7 +55,7 @@ func setupTestDB() *gorm.DB {
 			ID:     2,
 			NewsID: 102,
 			Title:  "Графік погодинних відключень на 25 грудня",
-			Date:   time.Now().Add(-24 * time.Hour),
+			Date:   utils.NowKyiv().Add(-24 * time.Hour),
 			Col1_1: "09:00-11:00",
 			Col1_2: "11:00-13:00",
 			Col2_1: "13:00-15:00",
@@ -72,7 +73,7 @@ func setupTestDB() *gorm.DB {
 			ID:     3,
 			NewsID: 103,
 			Title:  "Schedule without date",
-			Date:   time.Now(),
+			Date:   utils.NowKyiv(),
 			Col1_1: "07:00-09:00",
 			Col1_2: "09:00-11:00",
 			Col2_1: "11:00-13:00",
@@ -233,7 +234,7 @@ func TestGetSchedule_QueueFilter_WithByDate(t *testing.T) {
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_date",
-		"date":   time.Now().Format("2006-01-02"),
+		"date":   utils.NowKyiv().Format("2006-01-02"),
 		"queue":  "3_2",
 	})
 
@@ -339,14 +340,14 @@ func TestGetSchedule_ScheduleDateField_AllOptions(t *testing.T) {
 			name: "ByDate_NoQueue",
 			params: map[string]string{
 				"option": "by_date",
-				"date":   time.Now().Format("2006-01-02"),
+				"date":   utils.NowKyiv().Format("2006-01-02"),
 			},
 		},
 		{
 			name: "ByDate_WithQueue",
 			params: map[string]string{
 				"option": "by_date",
-				"date":   time.Now().Format("2006-01-02"),
+				"date":   utils.NowKyiv().Format("2006-01-02"),
 				"queue":  "3_2",
 			},
 		},
@@ -598,7 +599,7 @@ func TestGetSchedule_MultipleQueues_WithByDate(t *testing.T) {
 
 	req := newGetScheduleRequest(map[string]string{
 		"option": "by_date",
-		"date":   time.Now().Format("2006-01-02"),
+		"date":   utils.NowKyiv().Format("2006-01-02"),
 		"queue":  "3_2, 5_1",
 	})
 
@@ -797,12 +798,43 @@ func TestGetSchedule_InvalidLimit(t *testing.T) {
 	assert.Contains(t, errorResponse, "error")
 }
 
+func TestGetSchedule_LimitTooLarge(t *testing.T) {
+	db := setupTestDB()
+	app := fiber.New()
+	app.Get("/schedule", GetSchedule(db))
+
+	tests := []struct {
+		name   string
+		option string
+		limit  string
+		status int
+	}{
+		{"latest_n at max", "latest_n", "1000", fiber.StatusOK},
+		{"latest_n above max", "latest_n", "1001", fiber.StatusBadRequest},
+		{"by_schedule_date above max", "by_schedule_date", "1001", fiber.StatusBadRequest},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := newGetScheduleRequest(map[string]string{
+				"option": tt.option,
+				"date":   "today",
+				"limit":  tt.limit,
+			})
+
+			resp, err := app.Test(req)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.status, resp.StatusCode)
+		})
+	}
+}
+
 func TestGetSchedule_ByScheduleDate_Success(t *testing.T) {
 	db := setupTestDB()
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
-	now := time.Now()
+	now := utils.NowKyiv()
 	year := now.Year()
 	if 11 > int(now.Month()) {
 		year--
@@ -835,7 +867,7 @@ func TestGetSchedule_ByScheduleDate_WithLimit(t *testing.T) {
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
-	now := time.Now()
+	now := utils.NowKyiv()
 	year := now.Year()
 	if 11 > int(now.Month()) {
 		year--
@@ -864,7 +896,7 @@ func TestGetSchedule_ByScheduleDate_WithQueue(t *testing.T) {
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
-	now := time.Now()
+	now := utils.NowKyiv()
 	year := now.Year()
 	if 11 > int(now.Month()) {
 		year--
@@ -1044,7 +1076,7 @@ func TestGetSchedule_DateValues_CaseInsensitive(t *testing.T) {
 func TestGetSchedule_Formatted(t *testing.T) {
 	db := setupTestDB()
 	require.NoError(t, db.Model(&models.Schedule{}).Where("id = ?", 1).
-		Update("schedule_date", time.Now().Format("2006-01-02")).Error)
+		Update("schedule_date", utils.NowKyiv().Format("2006-01-02")).Error)
 	app := fiber.New()
 	app.Get("/schedule", GetSchedule(db))
 
@@ -1087,7 +1119,7 @@ func TestGetSchedule_Formatted(t *testing.T) {
 
 func TestGetSchedule_EqualDateOrder(t *testing.T) {
 	db := setupTestDB()
-	now := time.Now()
+	now := utils.NowKyiv()
 	db.Create(&models.Schedule{NewsID: 200, Title: "Same Date 1", Date: now, ScheduleDate: "2026-03-25", Col1_1: "10-12"})
 	db.Create(&models.Schedule{NewsID: 201, Title: "Same Date 2", Date: now, ScheduleDate: "2026-03-25", Col1_1: "12-14"})
 
@@ -1109,4 +1141,45 @@ func TestGetSchedule_EqualDateOrder(t *testing.T) {
 	// Should return news_id 201 before 200 because Order is date desc, news_id desc
 	assert.Equal(t, float64(201), responseBody[0]["news_id"])
 	assert.Equal(t, float64(200), responseBody[1]["news_id"])
+}
+
+func TestGetSchedule_ByDateUsesKyivDay(t *testing.T) {
+	db := setupTestDB()
+	require.NoError(t, db.Exec("DELETE FROM schedules").Error)
+	insert := func(newsID int, date string) {
+		require.NoError(t, db.Exec("INSERT INTO schedules (news_id, title, date, schedule_date) VALUES (?, 'Графік', ?, '')", newsID, date).Error)
+	}
+	insert(1, "2026-12-29 23:59:00+02:00")
+	insert(2, "2026-12-30 00:30:00+02:00")
+	insert(3, "2026-12-30 21:59:00+00:00") // 23:59 in Kyiv
+	insert(4, "2026-12-30 22:00:00+00:00") // midnight in Kyiv
+	insert(5, "2026-07-01 00:30:00+03:00") // summer time
+	insert(6, "2026-06-30 21:10:00+00:00") // 00:10 in Kyiv
+
+	app := fiber.New()
+	app.Get("/schedule", GetSchedule(db))
+	get := func(query string) []models.Schedule {
+		resp, err := app.Test(httptest.NewRequest("GET", "/schedule?"+query, nil))
+		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
+		var result []models.Schedule
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+		return result
+	}
+	ids := func(schedules []models.Schedule) []int {
+		result := []int{}
+		for _, s := range schedules {
+			result = append(result, s.NewsID)
+		}
+		return result
+	}
+
+	assert.ElementsMatch(t, []int{1}, ids(get("option=by_date&date=2026-12-29")))
+	assert.ElementsMatch(t, []int{2, 3}, ids(get("option=by_date&date=2026-12-30")))
+	assert.ElementsMatch(t, []int{4}, ids(get("option=by_date&date=2026-12-31")))
+	assert.ElementsMatch(t, []int{5, 6}, ids(get("option=by_date&date=2026-07-01")))
+
+	latest := get("option=latest_n&limit=3")
+	assert.Equal(t, []int{4, 3, 2}, ids(latest))
+	assert.Equal(t, "2026-12-31T00:00:00+02:00", latest[0].Date.Format(time.RFC3339), "dates are returned in Kyiv time")
 }

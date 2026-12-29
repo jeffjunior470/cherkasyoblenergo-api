@@ -44,7 +44,7 @@ func GetAPIInfo() fiber.Handler {
 							"name":        "limit",
 							"type":        "integer",
 							"required":    false,
-							"description": "Number of records to return (for latest_n and by_schedule_date options)",
+							"description": fmt.Sprintf("Number of records to return, up to %d (for latest_n and by_schedule_date options)", maxLimit),
 						},
 						{
 							"name":        "formatted",
@@ -84,6 +84,9 @@ func GetAPIInfo() fiber.Handler {
 		})
 	}
 }
+
+// maxLimit caps the limit parameter (roughly a year of schedules).
+const maxLimit = 1000
 
 type ScheduleFilter struct {
 	Option    string `json:"option"`
@@ -174,7 +177,7 @@ func buildFilteredResponse(schedules []models.Schedule, queueNames []string) []m
 }
 
 func resolveDateValue(dateStr string) string {
-	now := time.Now()
+	now := utils.NowKyiv()
 	switch strings.ToLower(dateStr) {
 	case "today":
 		return now.Format("2006-01-02")
@@ -184,6 +187,14 @@ func resolveDateValue(dateStr string) string {
 		return dateStr
 	}
 }
+
+// sqliteUTC formats t the way SQLite's datetime() returns it.
+func sqliteUTC(t time.Time) string {
+	return t.UTC().Format("2006-01-02 15:04:05")
+}
+
+// newestFirst compares instants, not the stored text, whose offsets may differ.
+const newestFirst = "datetime(date) desc, news_id desc"
 
 func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) error {
 	if filter.Format == "" {
@@ -206,18 +217,19 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 		if filter.Limit <= 0 {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid limit value, it must be greater than zero"})
 		}
-		if err := query.Order("date desc, news_id desc").Limit(filter.Limit).Find(&schedules).Error; err != nil {
+		if err := query.Order(newestFirst).Limit(filter.Limit).Find(&schedules).Error; err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve latest records"})
 		}
 	case "by_date":
 		if filter.Date == "" {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Date must be specified in YYYY-MM-DD format"})
 		}
-		date, err := time.Parse("2006-01-02", filter.Date)
+		day, err := time.ParseInLocation("2006-01-02", filter.Date, utils.KyivLocation)
 		if err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid date format, expected YYYY-MM-DD"})
 		}
-		if err := query.Where("DATE(date) = ?", date.Format("2006-01-02")).Find(&schedules).Error; err != nil {
+		// Stored dates carry their own offsets; datetime() converts them to UTC.
+		if err := query.Where("datetime(date) >= ? AND datetime(date) < ?", sqliteUTC(day), sqliteUTC(day.AddDate(0, 0, 1))).Find(&schedules).Error; err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to retrieve records by date"})
 		}
 	case "by_schedule_date":
@@ -231,7 +243,7 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid limit value, it must be greater than or equal to zero"})
 		}
 
-		scheduleQuery := db.Table("schedules").Where("schedule_date = ?", filter.Date).Order("date desc, news_id desc")
+		scheduleQuery := db.Table("schedules").Where("schedule_date = ?", filter.Date).Order(newestFirst)
 		if filter.Limit > 0 {
 			scheduleQuery = scheduleQuery.Limit(filter.Limit)
 		}
@@ -242,7 +254,7 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 		neededMore := filter.Limit == 0 || len(schedules) < filter.Limit
 		if neededMore {
 			var legacySchedules []models.Schedule
-			legacyQuery := db.Table("schedules").Where("schedule_date = '' OR schedule_date IS NULL").Order("date desc, news_id desc")
+			legacyQuery := db.Table("schedules").Where("schedule_date = '' OR schedule_date IS NULL").Order(newestFirst)
 			if err := legacyQuery.Find(&legacySchedules).Error; err == nil {
 				for i := range legacySchedules {
 					legacySchedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(legacySchedules[i].Title, legacySchedules[i].Date)
@@ -260,6 +272,8 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 	}
 
 	for i := range schedules {
+		// Records saved by older versions hold UTC dates.
+		schedules[i].Date = schedules[i].Date.In(utils.KyivLocation)
 		if schedules[i].ScheduleDate == "" {
 			schedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(schedules[i].Title, schedules[i].Date)
 		}
@@ -275,7 +289,7 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 		if filter.Option == "by_schedule_date" {
 			day = filter.Date
 		}
-		page, err := buildScheduleHTML(schedules, validatedQueues, day, time.Now())
+		page, err := buildScheduleHTML(schedules, validatedQueues, day, utils.NowKyiv())
 		if err != nil {
 			return err
 		}
@@ -315,6 +329,9 @@ func GetSchedule(db *gorm.DB) fiber.Handler {
 			limit, err := strconv.Atoi(limitStr)
 			if err != nil {
 				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid limit parameter, expected integer value"})
+			}
+			if limit > maxLimit {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Invalid limit value, it must not exceed %d", maxLimit)})
 			}
 			filter.Limit = limit
 		}
