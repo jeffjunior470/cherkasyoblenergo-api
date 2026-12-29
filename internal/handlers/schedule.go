@@ -246,7 +246,7 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 			legacyQuery := db.Table("schedules").Where("schedule_date = '' OR schedule_date IS NULL").Order("date desc, news_id desc")
 			if err := legacyQuery.Find(&legacySchedules).Error; err == nil {
 				for i := range legacySchedules {
-					legacySchedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(legacySchedules[i].Title)
+					legacySchedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(legacySchedules[i].Title, legacySchedules[i].Date)
 					if legacySchedules[i].ScheduleDate == filter.Date {
 						schedules = append(schedules, legacySchedules[i])
 						if filter.Limit > 0 && len(schedules) >= filter.Limit {
@@ -262,7 +262,7 @@ func handleScheduleRequest(c *fiber.Ctx, db *gorm.DB, filter ScheduleFilter) err
 
 	for i := range schedules {
 		if schedules[i].ScheduleDate == "" {
-			schedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(schedules[i].Title)
+			schedules[i].ScheduleDate = utils.ExtractScheduleDateFromTitle(schedules[i].Title, schedules[i].Date)
 		}
 	}
 
@@ -309,7 +309,7 @@ func buildScheduleHTML(schedules []models.Schedule, queues []string) string {
 	for i := range schedules {
 		sch := &schedules[i]
 		if sch.ScheduleDate == "" {
-			sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(sch.Title)
+			sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(sch.Title, sch.Date)
 		}
 		b.WriteString(`<tr><td>`)
 		b.WriteString(html.EscapeString(formatDateOrDateTime(sch.Date)))

@@ -209,3 +209,19 @@ func TestSyncScheduleRecord_DoesNotUpdateUnchangedRecord(t *testing.T) {
 	require.NoError(t, db.Model(&models.Schedule{}).Where("news_id = ?", 4532).Count(&count).Error)
 	assert.EqualValues(t, 1, count)
 }
+
+func TestSyncScheduleRecord_NewYearScheduleDate(t *testing.T) {
+	db := setupParserTestDB(t)
+
+	_, err := syncScheduleRecord(db, scheduleNews{
+		ID:       5000,
+		Date:     time.Date(2026, time.December, 31, 18, 0, 0, 0, kievLocation),
+		Title:    "Графік погодинних відключень на 1 січня",
+		HtmlBody: "<p>4.1 15:00 - 17:00</p>",
+	})
+	require.NoError(t, err)
+
+	var stored models.Schedule
+	require.NoError(t, db.Where("news_id = ?", 5000).First(&stored).Error)
+	assert.Equal(t, "2027-01-01", stored.ScheduleDate)
+}

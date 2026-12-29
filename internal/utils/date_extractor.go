@@ -23,20 +23,33 @@ type token struct {
 	value string
 }
 
-func ExtractScheduleDateFromTitle(title string) string {
+// ExtractScheduleDateFromTitle returns the schedule date named in the title as
+// YYYY-MM-DD, or an empty string if there is none. The year is the one that puts
+// the date closest to publishedAt, so a post published on 31 December for
+// 1 January gets the next year.
+func ExtractScheduleDateFromTitle(title string, publishedAt time.Time) string {
 	day, month, ok := extractDayAndMonth(title)
 	if !ok {
 		return ""
 	}
 
-	now := time.Now()
-	year := now.Year()
+	return fmt.Sprintf("%d-%02d-%02d", closestYear(day, month, publishedAt), month, day)
+}
 
-	if month > int(now.Month()) {
-		year--
+func closestYear(day, month int, publishedAt time.Time) int {
+	bestYear := publishedAt.Year()
+	bestDistance := time.Duration(-1)
+
+	for year := publishedAt.Year() - 1; year <= publishedAt.Year()+1; year++ {
+		candidate := time.Date(year, time.Month(month), day, 0, 0, 0, 0, publishedAt.Location())
+		distance := candidate.Sub(publishedAt).Abs()
+		if bestDistance < 0 || distance < bestDistance {
+			bestYear = year
+			bestDistance = distance
+		}
 	}
 
-	return fmt.Sprintf("%d-%02d-%02d", year, month, day)
+	return bestYear
 }
 
 func tokenizeText(text string) []token {

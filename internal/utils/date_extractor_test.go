@@ -6,13 +6,36 @@ import (
 	"time"
 )
 
+func publishedDayBefore(day, month int) time.Time {
+	return time.Date(2026, time.Month(month), day-1, 18, 0, 0, 0, time.UTC)
+}
+
 func expectedScheduleDate(day, month int) string {
-	now := time.Now()
-	year := now.Year()
-	if month > int(now.Month()) {
-		year--
+	return fmt.Sprintf("2026-%02d-%02d", month, day)
+}
+
+func TestExtractScheduleDateFromTitle_Year(t *testing.T) {
+	tests := []struct {
+		desc        string
+		title       string
+		publishedAt time.Time
+		want        string
+	}{
+		{"next year", "Графік на 1 січня", time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC), "2027-01-01"},
+		{"next year, days ahead", "Графік на 2 січня", time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC), "2027-01-02"},
+		{"next month", "Графік на 1 грудня", time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC), "2026-12-01"},
+		{"same day", "Оновлений графік на 31 грудня", time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC), "2026-12-31"},
+		{"previous year", "Графік на 31 грудня", time.Date(2027, 1, 1, 0, 30, 0, 0, time.UTC), "2026-12-31"},
+		{"old post keeps its year", "Графік на 14 листопада", time.Date(2024, 11, 13, 18, 0, 0, 0, time.UTC), "2024-11-14"},
 	}
-	return fmt.Sprintf("%d-%02d-%02d", year, month, day)
+
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			if got := ExtractScheduleDateFromTitle(tt.title, tt.publishedAt); got != tt.want {
+				t.Errorf("ExtractScheduleDateFromTitle(%q, %s) = %q, want %q", tt.title, tt.publishedAt, got, tt.want)
+			}
+		})
+	}
 }
 
 func TestExtractScheduleDateFromTitle_ValidTitles(t *testing.T) {
@@ -45,7 +68,7 @@ func TestExtractScheduleDateFromTitle_ValidTitles(t *testing.T) {
 
 	for _, tt := range tests {
 		expected := expectedScheduleDate(tt.day, tt.month)
-		got := ExtractScheduleDateFromTitle(tt.title)
+		got := ExtractScheduleDateFromTitle(tt.title, publishedDayBefore(tt.day, tt.month))
 		if got != expected {
 			t.Errorf("ExtractScheduleDateFromTitle(%q) = %q, want %q", tt.title, got, expected)
 		}
@@ -69,7 +92,7 @@ func TestExtractScheduleDateFromTitle_Typos(t *testing.T) {
 
 	for _, tt := range tests {
 		expected := expectedScheduleDate(tt.day, tt.month)
-		got := ExtractScheduleDateFromTitle(tt.title)
+		got := ExtractScheduleDateFromTitle(tt.title, publishedDayBefore(tt.day, tt.month))
 		if got != expected {
 			t.Errorf("%s: ExtractScheduleDateFromTitle(%q) = %q, want %q", tt.desc, tt.title, got, expected)
 		}
@@ -100,7 +123,7 @@ func TestExtractScheduleDateFromTitle_EdgeCases(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := ExtractScheduleDateFromTitle(tt.title)
+		got := ExtractScheduleDateFromTitle(tt.title, publishedDayBefore(tt.day, tt.month))
 		if tt.isEmpty {
 			if got != "" {
 				t.Errorf("%s: ExtractScheduleDateFromTitle(%q) = %q, want empty string", tt.desc, tt.title, got)

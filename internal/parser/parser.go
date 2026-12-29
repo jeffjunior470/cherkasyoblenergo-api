@@ -310,7 +310,7 @@ func buildScheduleFromNews(news scheduleNews) (models.Schedule, bool) {
 	sch.NewsID = news.ID
 	sch.Title = news.Title
 	sch.Date = news.Date
-	sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(news.Title)
+	sch.ScheduleDate = utils.ExtractScheduleDateFromTitle(news.Title, news.Date)
 	return sch, true
 }
 
