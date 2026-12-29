@@ -9,3 +9,5 @@ security.log
 *.db-shm
 *.db-wal
 .osgrep
+AGENTS.md
+.codex
