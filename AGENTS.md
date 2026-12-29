@@ -47,9 +47,6 @@ go test ./...
 # Run all tests with verbose output
 go test -v ./...
 
-# Run a single test file
-go test -v ./internal/handlers/schedule_test.go ./internal/handlers/schedule.go
-
 # Run a single test function
 go test -v -run TestGetSchedule_AllOption ./internal/handlers/
 
@@ -60,6 +57,7 @@ go test -v ./internal/parser/
 go test -v ./internal/utils/
 go test -v ./internal/middleware/
 go test -v ./internal/database/
+go test -v ./cmd/server/
 
 # Run tests with coverage
 go test -cover ./...
@@ -84,7 +82,9 @@ cherkasyoblenergo-api/
 │   ├── middleware/             # Fiber middleware (auth, rate limiting, logging)
 │   ├── models/                 # GORM models
 │   ├── parser/                 # HTML parsing and cron jobs
-│   └── utils/                  # Utility functions (date extraction)
+│   └── utils/                  # Utility functions (date extraction, Kyiv time)
+├── static/                     # Stylesheet and script of the HTML page
+├── Dockerfile                  # CGO-free image build with a health check
 ├── .env.example                # Environment variables template
 └── docker-compose.app.yml      # Docker composition
 ```
@@ -205,8 +205,10 @@ Environment variables (see `.env.example`):
 - `DB_NAME` - SQLite database filename
 - `SERVER_PORT` - HTTP server port (default: 8080)
 - `NEWS_URL` - Source URL for schedule data
+- `PARSING_INTERVAL_MINUTES` - How often to check for new schedules (default: 5)
 - `RATE_LIMIT_PER_MINUTE` - Rate limit (default: 60)
 - `LOG_LEVEL` - Logging level: debug, info, warn, error
+- `FORCE_HTTPS` - Redirect HTTP to HTTPS (default: false)
 - `API_KEY` - Optional API key for authentication
 - `PROXY_MODE` - none, standard, or cloudflare
 
@@ -221,7 +223,7 @@ docker-compose -f docker-compose.app.yml up --build
 
 1. **Ukrainian text handling:** The codebase processes Ukrainian month names with fuzzy matching (Levenshtein distance) to handle typos
 2. **Schedule queues:** Queues are numbered 1-6 with subqueues 1-2 (format: `X_Y`)
-3. **Date formats:** API accepts `YYYY-MM-DD`, `today`, or `tomorrow`
+3. **Date formats:** API accepts `YYYY-MM-DD`, `today`, or `tomorrow`, all in Kyiv time
 4. **Rate limiting:** IP-based rate limiting stored in SQLite
 
 ## Recent Changes

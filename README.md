@@ -24,6 +24,7 @@ This project is a fork of the upstream repository:
 - Historical data access
 - RESTful API interface with compact or formatted JSON
 - HTML schedule page with a timeline, date navigation and a remembered queue
+- Dates and times in Kyiv time, whatever the time zone of the host is
 - Health check endpoint
 - IP-based rate limiting
 - Optional API key authentication
@@ -129,6 +130,17 @@ The image does not contain your `.env`: pass settings at run time with `env_file
 `/app/db`, so mount a volume there. The image has a built-in health check that
 queries `/health`.
 
+To run the image without Compose, build it, or load a saved package with
+`docker load -i <package>.tar.gz`, and start a container:
+
+```bash
+docker build --build-arg AppVersion=dev -t cherkasyoblenergo-api:dev .
+docker run -d --name cherkasyoblenergo-api --restart unless-stopped \
+  -p 8080:8080 --env-file .env -e SERVER_PORT=8080 \
+  -e DB_NAME=/app/db/cherkasyoblenergo.db \
+  -v cherkasyoblenergo-db:/app/db cherkasyoblenergo-api:dev
+```
+
 ## API Documentation
 
 ### Base URL
@@ -162,6 +174,16 @@ Retrieve scheduling records based on filter options.
 - `latest_n` - Gets limited number of recent records (requires `limit`)
 - `by_date` - Gets records for specific publication date in Kyiv time (requires `date`)
 - `by_schedule_date` - Gets records for specific schedule date (requires `date`, optional `limit`)
+
+`today`, `tomorrow`, and publication dates are counted in Kyiv time. A `limit` above 1000 returns status code 400.
+
+#### Queue Values
+
+- A list of outage intervals, such as `07:00 - 09:00, 21:00 - 22:00`.
+- `скасовано` ("cancelled") in all queues, when a post announces that the schedules are cancelled.
+- An empty string, when the post has no hours for the queue. In an update published during the day this does not mean there were no outages earlier that day.
+
+Only regional schedules are stored. A separate table for the Uman networks (Uman, Zhashkiv, Monastyryshche, and Khrystynivka branches), when the source publishes one, is ignored.
 
 #### Example Requests
 
@@ -210,7 +232,7 @@ If `API_KEY` is set, the page also requires the `X-API-Key` header, which a brow
     "id": 1234,
     "news_id": 100,
     "title": "Schedule for November 14",
-    "date": "2024-03-20T10:30:00Z",
+    "date": "2024-11-13T20:30:00+02:00",
     "schedule_date": "2024-11-14",
     "1_1": "08:00-10:00",
     "1_2": "10:00-12:00",
@@ -235,7 +257,7 @@ If `API_KEY` is set, the page also requires the `X-API-Key` header, which a brow
     "id": 1234,
     "news_id": 100,
     "title": "Schedule for November 14",
-    "date": "2024-03-20T10:30:00Z",
+    "date": "2024-11-13T20:30:00+02:00",
     "schedule_date": "2024-11-14",
     "3_2": "00:30 - 02:30, 06:00 - 09:00"
   }
@@ -249,6 +271,7 @@ If `API_KEY` is set, the page also requires the `X-API-Key` header, which a brow
 - Response headers:
   - `X-RateLimit-Limit` - Maximum requests allowed
   - `X-RateLimit-Remaining` - Remaining requests in current window
+- Requests rejected because of an invalid API key do not count towards the limit
 
 ### Authentication (Optional)
 
@@ -265,6 +288,8 @@ By default, the API is public and requires no authentication. For private instan
    ```
 
 If `API_KEY` is not set or empty, the API remains public.
+
+The request log contains rejected requests too, but never the key itself, only whether one was sent.
 
 ### Health Check
 
@@ -309,7 +334,8 @@ CGO_ENABLED=0 go test ./...
 
 CI also runs with CGO disabled. Database tests cover connection PRAGMAs, legacy
 UTC timestamps, new timestamps with offsets, reopening a file database, schema
-migration, and lock-error detection. Fetch tests use a local HTTP test server.
+migration, lock-error detection, and concurrent request counting. Fetch tests use
+a local HTTP test server.
 
 ## License
 

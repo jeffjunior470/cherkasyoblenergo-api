@@ -14,7 +14,7 @@
 * Keep `.env` out of the Docker image: settings must be passed at run time. Add `.dockerignore`.
 * Replace the CGO-based SQLite driver with `github.com/glebarez/sqlite` v1.11.0; keep GORM and the existing SQLite schema.
 * Configure WAL, a 5000 ms busy timeout, and foreign keys on every pooled connection.
-* Retain stored timestamp offsets on reads instead of using the previous `_loc=Local` conversion.
+* Keep stored timestamp offsets in the database and convert dates to Kyiv time in responses instead of using the previous `_loc=Local` conversion.
 * Build Docker images and run CI tests with `CGO_ENABLED=0`; remove C build tools from the Docker builder.
 * Document Windows and Linux builds, runtime configuration, and database upgrade precautions.
 
@@ -37,11 +37,13 @@
 
 * Add file-database checks for connection settings, legacy timestamps, reopening, migrations, and actual lock errors.
 * Cover the schedule year choice, the HTML page, and API key exceptions.
+* Cover malformed schedule posts, cancellations, the Uman networks table, Kyiv day boundaries, middleware order, and concurrent request counting.
 
 ### Documentation
 
 * Document the HTML page, the health check, and the `static` directory needed next to a built binary.
 * Remove the upstream public instance section from the README files.
+* Describe queue values, Kyiv time, request logging, and running the Docker image without Compose.
 
 ## [2.8.1](https://github.com/Sigmanor/cherkasyoblenergo-api/compare/v2.8.0...v2.8.1) (2026-10-06)
 
