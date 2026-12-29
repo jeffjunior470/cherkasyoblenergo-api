@@ -22,7 +22,9 @@ This project is a fork of the upstream repository:
 
 - Automatic schedule updates (every 5 minutes by default)
 - Historical data access
-- RESTful API interface
+- RESTful API interface with compact or formatted JSON
+- HTML schedule page with a timeline, date navigation and a remembered queue
+- Health check endpoint
 - IP-based rate limiting
 - Optional API key authentication
 
@@ -94,8 +96,10 @@ directory must be writable. After startup, check
 the background, followed by periodic updates. `today` and `tomorrow` use the
 host's local timezone; configure it as `Europe/Kyiv` for Ukrainian dates.
 
-To deploy a built binary, copy it and your `.env` to the target computer. Keep
-the SQLite database at the configured `DB_NAME` path. Go and Docker are not
+To deploy a built binary, copy it, your `.env` and the `static` directory (styles
+and script of the HTML page) to the target computer, and start the binary from
+the directory that contains them. Keep the SQLite database at the configured
+`DB_NAME` path. Go and Docker are not
 required to run the binary.
 
 ### SQLite driver migration
@@ -122,7 +126,8 @@ UID/GID `1000:1000`; adapt these settings for a standalone deployment.
 
 The image does not contain your `.env`: pass settings at run time with `env_file`
 (as the compose file does), `--env-file` or `-e`. The database is stored in
-`/app/db`, so mount a volume there.
+`/app/db`, so mount a volume there. The image has a built-in health check that
+queries `/health`.
 
 ## API Documentation
 
@@ -175,10 +180,26 @@ curl "http://localhost:8080/cherkasyoblenergo/api/blackout-schedule?option=lates
 curl "http://localhost:8080/cherkasyoblenergo/api/blackout-schedule?option=by_schedule_date&date=today&queue=3_2"
 ```
 
+**Open today's schedule as an HTML page (in a browser):**
+```
+http://localhost:8080/cherkasyoblenergo/api/blackout-schedule?option=by_schedule_date&date=today&format=html
+```
+
 **Get schedule with multiple queues:**
 ```bash
 curl "http://localhost:8080/cherkasyoblenergo/api/blackout-schedule?option=latest_n&limit=1&queue=4_1,3_1,2_2"
 ```
+
+#### HTML Page
+
+With `format=html` the endpoint returns a page in Ukrainian that shows outages of each queue on a 24-hour timeline.
+
+- With `option=by_schedule_date` you can choose your queue: the page highlights it, shows whether power is on according to the schedule and when that changes. The choice is remembered in the browser.
+- Links for today and tomorrow and a date picker switch between schedules.
+- When a schedule was updated, the page lists the queues that changed and keeps the previous versions.
+- Hours that an update does not cover are marked separately, because the absence of data does not mean there are no outages.
+
+If `API_KEY` is set, the page also requires the `X-API-Key` header, which a browser does not send on its own. Only the page's stylesheet and script are available without a key.
 
 #### Response Examples
 
@@ -245,7 +266,20 @@ By default, the API is public and requires no authentication. For private instan
 
 If `API_KEY` is not set or empty, the API remains public.
 
-Health check is available at `GET /health` and does not require an API key. It returns the service and database status in JSON format. Docker Compose uses this endpoint for its container health check.
+### Health Check
+
+```
+GET /health
+```
+
+Does not require an API key. Returns the service and database status in JSON format: status code 200 when everything works, or 503 when the database is unavailable. The Docker image uses this endpoint for its container health check.
+
+```json
+{
+  "database": { "status": "ok" },
+  "status": "ok"
+}
+```
 
 ### Error Responses
 
@@ -256,6 +290,7 @@ Health check is available at `GET /health` and does not require an API key. It r
 | 401 | Unauthorized (invalid or missing API key, if authentication is enabled) |
 | 429 | Too Many Requests (rate limit exceeded) |
 | 500 | Internal Server Error |
+| 503 | Service Unavailable (`/health` only, the database is unavailable) |
 
 ## Running Tests
 

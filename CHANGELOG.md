@@ -1,7 +1,17 @@
 ## Unreleased
 
+### Added
+
+* Add the `formatted=1` parameter for pretty-printed JSON in `blackout-schedule`.
+* Add the `format=html` parameter, which returns schedules as an HTML page.
+* Show queues on a 24-hour timeline on the HTML page, with date navigation, a remembered queue choice, changes between updates, and previous versions.
+* Add the `GET /health` endpoint with service and database status; it does not require an API key.
+* Add a health check to the Docker image and `restart: unless-stopped` to Docker Compose.
+
 ### Changed
 
+* Update the Docker base images to Go 1.27 and Alpine 3.25.
+* Keep `.env` out of the Docker image: settings must be passed at run time. Add `.dockerignore`.
 * Replace the CGO-based SQLite driver with `github.com/glebarez/sqlite` v1.11.0; keep GORM and the existing SQLite schema.
 * Configure WAL, a 5000 ms busy timeout, and foreign keys on every pooled connection.
 * Retain stored timestamp offsets on reads instead of using the previous `_loc=Local` conversion.
@@ -10,11 +20,19 @@
 
 ### Fixed
 
+* Choose the schedule year closest to the publication date, so a post published in late December for January gets the correct year.
+* Serve the HTML page's stylesheet and script without an API key.
 * Detect SQLite busy/locked errors by result code so retries work with the new driver.
 
 ### Tests
 
 * Add file-database checks for connection settings, legacy timestamps, reopening, migrations, and actual lock errors.
+* Cover the schedule year choice, the HTML page, and API key exceptions.
+
+### Documentation
+
+* Document the HTML page, the health check, and the `static` directory needed next to a built binary.
+* Remove the upstream public instance section from the README files.
 
 ## [2.8.1](https://github.com/Sigmanor/cherkasyoblenergo-api/compare/v2.8.0...v2.8.1) (2026-10-06)
 
