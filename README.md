@@ -93,8 +93,8 @@ go build -o cherkasyoblenergo_api ./cmd/server
 Run these commands from the project directory containing `.env`. The database
 directory must be writable. After startup, check
 `http://localhost:8080/cherkasyoblenergo/api/`. Initial schedule parsing runs in
-the background, followed by periodic updates. `today` and `tomorrow` use the
-host's local timezone; configure it as `Europe/Kyiv` for Ukrainian dates.
+the background, followed by periodic updates. All dates and times use Kyiv
+time, whatever the host's time zone is.
 
 To deploy a built binary, copy it, your `.env` and the `static` directory (styles
 and script of the HTML page) to the target computer, and start the binary from
@@ -112,8 +112,8 @@ backup of the database, including any remaining `-wal` and `-shm` files.
 
 Every connection is configured with WAL, a 5000 ms busy timeout, and foreign-key
 enforcement. Timestamps are written in SQLite-compatible text format. Stored
-offsets are retained on reads rather than normalized through the old
-`_loc=Local` option; the represented instant is unchanged. API routes and JSON
+offsets are retained in the database, and the API returns dates in Kyiv time;
+the represented instant is unchanged. API routes and JSON
 field names remain unchanged. Lock retries use SQLite result codes instead of
 matching error-message text.
 
@@ -153,14 +153,14 @@ Retrieve scheduling records based on filter options.
 | `formatted` | No | `1` for pretty-printed JSON with two-space indentation; `0` or omitted for compact JSON |
 | `format` | No | `json` (default) for JSON output, or `html` for an HTML page with schedules. HTML output uses `static/schedule.css` and `static/schedule.js`, which can be edited before building the Docker image |
 | `date` | For `by_date`, `by_schedule_date` | `YYYY-MM-DD`, `today`, or `tomorrow` |
-| `limit` | For `latest_n` | Integer > 0 |
+| `limit` | For `latest_n` | Integer from 1 to 1000 |
 | `queue` | No | Comma-separated queue identifiers (e.g., `3_2` or `4_1,3_1`) |
 
 #### Filter Options
 
 - `all` - Retrieves all schedule records
 - `latest_n` - Gets limited number of recent records (requires `limit`)
-- `by_date` - Gets records for specific publication date (requires `date`)
+- `by_date` - Gets records for specific publication date in Kyiv time (requires `date`)
 - `by_schedule_date` - Gets records for specific schedule date (requires `date`, optional `limit`)
 
 #### Example Requests

@@ -23,6 +23,15 @@
 * Choose the schedule year closest to the publication date, so a post published in late December for January gets the correct year.
 * Serve the HTML page's stylesheet and script without an API key.
 * Detect SQLite busy/locked errors by result code so retries work with the new driver.
+* Stop storing news articles with outage statistics as schedules, and recognize a cancellation only when the post announces it (based on upstream 2.8.2).
+* Do not treat emergency outage posts or future cancellations as a cancelled schedule.
+* Parse queue rows separated by line breaks inside one paragraph, and tolerate an extra zero in a time (`21:000`).
+* Count requests for rate limiting in a single statement, which avoids "database is locked" errors and lost counts.
+* Log rejected requests with the status sent to the client, and never log the API key, even partially.
+* Use Kyiv time for all dates regardless of the host's time zone: `today`, `tomorrow`, `by_date`, returned publication dates, the HTML page, and logs. Posts published shortly after midnight no longer fall into the previous day.
+* Skip the separate table for the Uman networks, which replaced the regional hours of queues X.2.
+* Validate client IP addresses taken from proxy headers.
+* Limit the `limit` parameter to 1000 and the size of a source response to 10 MB.
 
 ### Tests
 

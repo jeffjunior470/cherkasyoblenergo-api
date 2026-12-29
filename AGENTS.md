@@ -231,3 +231,8 @@ docker-compose -f docker-compose.app.yml up --build
 - HTML output: `blackout-schedule` supports `format=html`. The page template is `internal/handlers/schedule.gohtml`, embedded into the binary. The page also uses `static/schedule.css` and `static/schedule.js`, which are copied into the Docker image, should be edited before build when needed, and are served without an API key.
 - HTML schedule dates are written out in Ukrainian (weekday, day, month, year). Publication dates are shown as `DD.MM.YYYY` or `DD.MM.YYYY о HH:MM` when a time is available.
 - Removed the upstream public instance section from README files.
+- Middleware order (`registerMiddleware` in `cmd/server/main.go`): logger, recover, HTTPS, API key, rate limiter. Rejected requests are logged; the API key itself never is.
+- The rate limiter counts requests with one UPSERT. Do not go back to a read-then-write transaction: it fails with "database is locked", and the driver ignores `_txlock` when `_time_format` is set.
+- The parser accepts only time ranges or `скасовано` as queue values. Cancellation needs a schedule title and a body sentence that announces it.
+- All dates use Kyiv time: call `utils.NowKyiv()` / `utils.KyivLocation`, never `time.Now()` or the host's zone, for calendar dates. Stored dates carry offsets, so compare them in SQL with `datetime(date)`, not as text.
+- The parser skips the table for the Uman networks (it reuses queue numbers X.2).
