@@ -10,7 +10,8 @@
 
 ### Changed
 
-* Update the Docker base images to Go 1.27 and Alpine 3.25.
+* Require Go 1.27.5 and update fiber, fasthttp, brotli, compress, and the golang.org/x modules to versions without known vulnerabilities.
+* Update the Docker base images to Go 1.27.5 and Alpine 3.25.
 * Keep `.env` out of the Docker image: settings must be passed at run time. Add `.dockerignore`.
 * Replace the CGO-based SQLite driver with `github.com/glebarez/sqlite` v1.11.0; keep GORM and the existing SQLite schema.
 * Configure WAL, a 5000 ms busy timeout, and foreign keys on every pooled connection.

@@ -8,7 +8,7 @@ A Go REST API that parses and serves electricity blackout schedules from Cherkas
 
 ## Tech Stack
 
-- **Language:** Go 1.25+
+- **Language:** Go 1.27.5+
 - **Web Framework:** Fiber v2
 - **ORM:** GORM with the CGO-free `github.com/glebarez/sqlite` driver
 - **Testing:** Standard `testing` package + `testify` (assert/require)
@@ -226,6 +226,10 @@ docker-compose -f docker-compose.app.yml up --build
 3. **Date formats:** API accepts `YYYY-MM-DD`, `today`, or `tomorrow`, all in Kyiv time
 4. **Rate limiting:** IP-based rate limiting stored in SQLite
 
+## Before Every Commit
+
+Before running `git commit`, update `README.md`, `README_UA.md`, `CHANGELOG.md`, and `AGENTS.md` to match the changes being committed, and include them in the same commit. Keep both README files in sync.
+
 ## Recent Changes
 
 - Health endpoint: `GET /health` returns JSON with service and database status. It bypasses `APIKeyAuth` so Docker healthchecks work even when `API_KEY` is set.
@@ -238,3 +242,4 @@ docker-compose -f docker-compose.app.yml up --build
 - The parser accepts only time ranges or `скасовано` as queue values. Cancellation needs a schedule title and a body sentence that announces it.
 - All dates use Kyiv time: call `utils.NowKyiv()` / `utils.KyivLocation`, never `time.Now()` or the host's zone, for calendar dates. Stored dates carry offsets, so compare them in SQL with `datetime(date)`, not as text.
 - The parser skips the table for the Uman networks (it reuses queue numbers X.2).
+- Go 1.27.5 is the minimum version. When raising it, change `go.mod`, the builder image in `Dockerfile`, both READMEs, and this file; GitHub Actions reads the version from `go.mod`.

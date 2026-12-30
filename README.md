@@ -33,7 +33,7 @@ This project is a fork of the upstream repository:
 
 ### Prerequisites
 
-- Go 1.25 or higher to build from source
+- Go 1.27.5 or higher to build from source
 
 SQLite is embedded through a pure-Go driver. A C compiler, a separate SQLite
 installation, and CGO are not required. Prebuilt binaries do not require Go.
